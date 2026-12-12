@@ -10,6 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { pathToFileURL, fileURLToPath } = require('url');
+const { createUpdater } = require('./updater');
 
 const APP_ID = 'com.claudex.app';
 const EXT_VERSION = '1.33';
@@ -25,6 +26,13 @@ const CLAUDE_HOST = /(^|\.)claude\.ai$/i;
 let mainWin = null;
 let tray = null;
 let quitting = false;
+
+const updater = createUpdater({
+  getWindow: () => mainWin,
+  onReady: () => setTrayMenu(),
+  beforeInstall: () => { quitting = true; },   // supaya jendela tidak sekadar disembunyikan ke baki
+  icon: path.join(__dirname, '..', 'build', 'icon.png'),
+});
 
 const now = () => Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -738,17 +746,24 @@ function createMain() {
   mainWin.on('closed', () => { mainWin = null; });
 }
 
+function setTrayMenu() {
+  if (!tray) return;
+  const v = updater.readyVersion();
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Buka Claudex', click: showMain },
+    { label: v ? `Pasang pembaruan ${v}` : 'Cek pembaruan', click: () => updater.check(true) },
+    { type: 'separator' },
+    { label: 'Keluar', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
 function createTray() {
   try {
     let img = nativeImage.createFromPath(ICON);
     if (!img.isEmpty()) img = img.resize({ width: 16, height: 16 });
     tray = new Tray(img);
-    tray.setToolTip('Claudex');
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: 'Buka Claudex', click: showMain },
-      { type: 'separator' },
-      { label: 'Keluar', click: () => { quitting = true; app.quit(); } },
-    ]));
+    tray.setToolTip('Claudex ' + app.getVersion());
+    setTrayMenu();
     tray.on('click', showMain);
   } catch (_) { /* baki tidak wajib */ }
 }
@@ -761,6 +776,7 @@ app.whenReady().then(() => {
   loadNotifs();
   createMain();
   createTray();
+  updater.start();
   app.on('activate', showMain);
 });
 
