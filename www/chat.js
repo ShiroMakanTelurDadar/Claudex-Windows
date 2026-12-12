@@ -637,7 +637,7 @@
     if (j.lastAccount) info.push(`Akun terakhir: ${shortName(j.lastAccount)}`);
     if (j.error && j.status !== 'done') info.push(j.error);
     const run = !!(R() && R().isRunning && R().isRunning(j.name));
-    return el('div', { class: `ritem pcard ${j.status === 'failed' ? 'bad' : ''}`, role: 'button', tabindex: '0', onclick: () => openChat(j.name) },
+    return el('div', { class: `ritem pcard ${j.status === 'failed' ? 'bad' : ''}`, 'data-name': j.name, role: 'button', tabindex: '0', onclick: () => openChat(j.name) },
       el('div', { class: 'rtop' }, el('b', { class: 'rname', text: j.name }), el('span', { class: 'rbadge', text: run ? 'Berjalan' : R().statusText(j) })),
       el('div', { class: 'rbar' }, el('i', { style: `width:${total ? Math.round((done / total) * 100) : 0}%` })),
       ...info.map((t) => el('div', { class: 'hint2', text: t })));
@@ -871,6 +871,80 @@
     listPage = el('div', { class: 'chatpage projpage', role: 'dialog', 'aria-label': 'Daftar proyek estafet' }, col);
     document.body.append(listPage);
   }
+
+  // ---------- Seret-lepas file dari Explorer ----------
+  // Di halaman proyek: file masuk ke Input file proyek itu. Di daftar proyek: lepas di kartu proyek. Aturan jenis, ukuran,
+  // dan jumlah sama dengan tombol ＋ (addInput). Tanpa preventDefault, Chromium akan membuka file menggantikan halaman aplikasi.
+  let dropEl = null, dropText = null, dropT = 0, dropCard = null;
+
+  const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+
+  // { name, card, hint }: name = proyek tujuan ('' = tidak bisa dilepas di sini, hint menjelaskan kenapa)
+  function dropTarget(e) {
+    if (document.querySelector('#auth, #modal, .rmodal, .cmodal, .ansmodal')) return { name: '', hint: 'Tutup jendela ini dulu' };
+    if (shown(page) && curName) return { name: curName, hint: `Lepas untuk menambahkan ke ${curName}` };
+    if (shown(listPage)) {
+      const card = e.target && e.target.closest ? e.target.closest('.pcard') : null;
+      if (card) return { name: card.dataset.name, card, hint: `Lepas untuk menambahkan ke ${card.dataset.name}` };
+      return { name: '', hint: 'Lepas di salah satu kartu proyek' };
+    }
+    return { name: '', hint: 'Buka proyek dulu, lalu seret file ke sana' };
+  }
+
+  function dropHide() {
+    clearTimeout(dropT);
+    if (dropEl) dropEl.classList.remove('show');
+    if (dropCard) dropCard.classList.remove('dropon');
+    dropCard = null;
+  }
+
+  function dropShow(t) {
+    if (!dropEl) {
+      dropText = el('b', {});
+      dropEl = el('div', { class: 'dropzone', 'aria-hidden': 'true' }, dropText);
+      document.body.append(dropEl);
+    }
+    dropText.textContent = t.hint;
+    dropEl.classList.toggle('no', !t.name);
+    dropEl.classList.add('show');
+    if (dropCard !== (t.card || null)) {
+      if (dropCard) dropCard.classList.remove('dropon');
+      dropCard = t.card || null;
+      if (dropCard) dropCard.classList.add('dropon');
+    }
+    clearTimeout(dropT);
+    dropT = setTimeout(dropHide, 200);   // dragover berulang selama file masih di atas jendela; berhenti = sudah keluar
+  }
+
+  function onDragOver(e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const t = dropTarget(e);
+    e.dataTransfer.dropEffect = t.name ? 'copy' : 'none';
+    dropShow(t);
+  }
+  document.addEventListener('dragenter', onDragOver);
+  document.addEventListener('dragover', onDragOver);
+  document.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const t = dropTarget(e);
+    dropHide();
+    if (!t.name) { toast(t.hint + '.'); return; }
+    // dataTransfer hanya terbaca selama event ini berjalan: kumpulkan dulu sebelum await apa pun
+    const items = Array.from(e.dataTransfer.items || []).filter((i) => i.kind === 'file');
+    const files = [];
+    let folders = 0;
+    for (const it of items) {
+      const entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+      if (entry && entry.isDirectory) { folders++; continue; }
+      const f = it.getAsFile();
+      if (f) files.push(f);
+    }
+    if (curName !== t.name || !shown(page)) openChat(t.name);
+    if (files.length) await addInput(files);
+    if (folders) toast('Folder tidak bisa ditambahkan. Jadikan zip dulu, lalu seret zipnya.', 6000);
+  });
 
   // ---------- Tombol ikon aplikasi (kanan bawah): tahan 0,5 detik untuk membuka dua pilihan ----------
   // 🔮 = halaman Claudex estafet, 💬 = Mode Jawab. Pilihan muncul bergantian dari tombol (gaya tombol Home / Refresh di dalam akun Claude).
