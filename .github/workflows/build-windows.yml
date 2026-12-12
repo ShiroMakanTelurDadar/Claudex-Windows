@@ -5,6 +5,10 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+# Satu per satu, supaya build lama tidak menimpa Release "latest" milik build yang lebih baru
+concurrency:
+  group: build-windows
+
 jobs:
   build:
     runs-on: windows-latest
@@ -25,15 +29,24 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      # Pembaruan otomatis butuh nomor versi yang selalu naik: <major>.<minor>.<nomor build>
+      - name: Set versi
+        shell: bash
+        run: |
+          BASE=$(node -p "require('./package.json').version.split('.').slice(0,2).join('.')")
+          VERSION="$BASE.${{ github.run_number }}"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
       - name: Siapkan www
         run: node scripts/prep.js
 
-      - name: Build installer dan portable
-        run: npx electron-builder --win nsis portable --x64 --publish never
+      - name: Build installer
+        run: npx electron-builder --win nsis --x64 --publish never -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
 
       - name: Daftar hasil
         shell: bash
-        run: ls -lh dist/*.exe
+        run: ls -lh dist/*.exe dist/*.blockmap dist/latest.yml
 
       - name: Unggah artifact
         uses: actions/upload-artifact@v4
@@ -41,6 +54,8 @@ jobs:
           name: Claudex-windows
           path: |
             windows/dist/*.exe
+            windows/dist/*.blockmap
+            windows/dist/latest.yml
           retention-days: 7
 
       - name: Publish ke Release
@@ -49,5 +64,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete windows-latest --yes --cleanup-tag || true
-          gh release create windows-latest windows/dist/*.exe --title "Claudex Windows terbaru" --notes "Build ${{ github.run_number }}" --target ${{ github.sha }}
+          FILES="windows/dist/*.exe windows/dist/*.blockmap windows/dist/latest.yml"
+          gh release create "v$VERSION" $FILES --latest --title "Claudex Windows $VERSION" --notes "Build ${{ github.run_number }}" --target ${{ github.sha }} \
+            || gh release upload "v$VERSION" $FILES --clobber
