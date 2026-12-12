@@ -29,6 +29,7 @@ function makePlugin(name, methods) {
 }
 
 const Plugins = {
+  Updater: makePlugin('Updater', ['info', 'check', 'install']),
   Preferences: makePlugin('Preferences', ['get', 'set', 'remove', 'keys', 'clear']),
   Clipboard: makePlugin('Clipboard', ['write', 'read']),
   AppLauncher: makePlugin('AppLauncher', ['openUrl', 'canOpenUrl']),
