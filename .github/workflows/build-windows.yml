@@ -42,6 +42,7 @@ jobs:
         run: node scripts/prep.js
 
       - name: Build installer
+        shell: bash   # PowerShell memecah argumen -c.publish.* di titik
         run: npx electron-builder --win nsis --x64 --publish never -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
 
       - name: Daftar hasil
