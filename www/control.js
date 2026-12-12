@@ -26,10 +26,12 @@
   };
 
   let backdrop = null, sheet = null, bodyEl = null, prevUrl = null, prevHistUrl = null, prevHomeUrl = null;
+  let upTimer = null;   // pemantau unduhan pembaruan (bubble Pembaruan)
 
   // ---------- Sheet ----------
   function close() {
     if (!sheet) return;
+    clearInterval(upTimer); upTimer = null;
     sheet.classList.remove('open');
     backdrop.classList.remove('show');
     const s = sheet, b = backdrop;
@@ -66,6 +68,7 @@
 
   async function build() {
     if (!bodyEl) return;
+    clearInterval(upTimer); upTimer = null;
     bodyEl.textContent = '';
 
     // --- Akun (2 baris: info, lalu 3 tombol kecil) ---
@@ -117,6 +120,54 @@
             if (r.ok) { say(pmMsg, 'Kode aktif.', true); setTimeout(build, 700); setTimeout(() => autoSkills(true), 1000); } else say(pmMsg, r.err || 'Gagal.');
           }, 'alt'))]),
         pmMsg));
+    }
+
+    // --- Pembaruan (hanya Windows): cek versi terbaru di GitHub Release lewat updater aplikasi ---
+    {
+      const Cp = window.Capacitor;
+      const U = Cp && Cp.getPlatform && Cp.getPlatform() === 'electron' && Cp.Plugins && Cp.Plugins.Updater;
+      if (U) {
+        const upMsg = msgEl();
+        const curEl = h('b', { text: '...' });
+        const newEl = h('b', { text: '-' });
+        const stRow = h('div', { class: 'crow' }, h('span', { text: 'Status' }), h('b', { text: 'Belum dicek' }));
+        const checkB = cbtn('Cek versi terbaru', () => run(true), 'alt');
+        const installB = cbtn('Pasang sekarang', async () => {
+          try { await U.install(); } catch (e) { say(upMsg, 'Gagal memasang: ' + ((e && e.message) || e)); }
+        });
+        installB.hidden = true;
+        const paint = (i) => {
+          if (!i || !sheet) return;
+          curEl.textContent = i.current || '-';
+          newEl.textContent = i.latest || '-';
+          const T = {
+            idle: 'Belum dicek', checking: 'Memeriksa...', none: 'Sudah versi terbaru',
+            downloading: `Mengunduh versi ${i.latest} (${i.percent || 0}%)`, ready: `Versi ${i.latest} siap dipasang`,
+            error: 'Gagal memeriksa', off: 'Tidak tersedia',
+          };
+          stRow.lastChild.textContent = T[i.phase] || i.phase;
+          const busy = i.phase === 'checking' || i.phase === 'downloading';
+          checkB.disabled = busy || i.phase === 'off' || i.phase === 'ready';
+          installB.hidden = i.phase !== 'ready';
+          say(upMsg, i.phase === 'error' ? (i.err || 'Gagal memeriksa pembaruan.') : i.phase === 'off' ? i.note : '', false);
+          // Pantau selama pengecekan / unduhan; berhenti sendiri kalau sudah selesai
+          if (busy && !upTimer) upTimer = setInterval(async () => {
+            try { const n = await U.info(); paint(n); if (n.phase !== 'checking' && n.phase !== 'downloading') { clearInterval(upTimer); upTimer = null; } } catch (_) { clearInterval(upTimer); upTimer = null; }
+          }, 1000);
+        };
+        const run = async (check) => {
+          try { paint(check ? await (async () => { paint({ phase: 'checking', current: curEl.textContent, latest: '' }); return U.check(); })() : await U.info()); }
+          catch (e) { say(upMsg, 'Gagal: ' + ((e && e.message) || e)); }
+        };
+        bodyEl.append(h('div', { class: 'csec' }, h('h3', { text: 'Pembaruan' }),
+          h('div', { class: 'crow' }, h('span', { text: 'Versi terpasang' }), curEl),
+          h('div', { class: 'crow' }, h('span', { text: 'Versi terbaru' }), newEl),
+          stRow,
+          h('p', { class: 'cnote', text: 'Memeriksa GitHub Release. Kalau ada versi baru, diunduh otomatis lalu tinggal ketuk Pasang sekarang. Aplikasi juga memeriksa sendiri tiap beberapa jam.' }),
+          h('div', { class: 'cacts tight' }, checkB, installB),
+          upMsg));
+        run(false);
+      }
     }
 
     // --- Kode pemulihan (selalu bisa dilihat di sini) ---
