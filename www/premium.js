@@ -31,6 +31,9 @@
     return d;
   };
 
+  // Platform perangkat untuk batas "1 Android + 1 Windows" per kode (dihitung server). Windows = Electron, selain itu Android.
+  const platform = () => { try { return window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'electron' ? 'windows' : 'android'; } catch (_) { return 'android'; } };
+
   let state = null;   // isi token yang sudah terverifikasi: { f, acc, dev, iat, ttl }
   const notify = () => { try { window.dispatchEvent(new Event('premiumchange')); } catch (_) { /* abaikan */ } };
 
@@ -57,7 +60,7 @@
     const ctl = new AbortController();
     const to = setTimeout(() => ctl.abort(), 12000);
     try {
-      const r = await fetch(API + '/activate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, device: device() }), signal: ctl.signal });
+      const r = await fetch(API + '/activate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, device: device(), platform: platform() }), signal: ctl.signal });
       return await r.json();
     } finally { clearTimeout(to); }
   }
@@ -186,7 +189,7 @@
       if (txt !== PUBKEY) return { ok: false, err: 'Langkah 3: kunci publik di server berbeda dengan PUBKEY di premium.js. Salin ulang isi ' + API.replace('https://', '') + '/pubkey ke premium.js.' };
       // 3. POST JSON (memicu preflight OPTIONS) ke /activate dengan kode palsu: yang penting jawabannya JSON, bukan terputus.
       try {
-        const r = await withTimeout(API + '/activate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'CDX1.AAAAAAAA.AAAAAAAA', device: device() }) });
+        const r = await withTimeout(API + '/activate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'CDX1.AAAAAAAA.AAAAAAAA', device: device(), platform: platform() }) });
         let j = null; try { j = await r.json(); } catch (_) { /* bukan JSON */ }
         if (!j) return { ok: false, err: 'Langkah 4: /activate menjawab HTTP ' + r.status + ' tapi bukan JSON. Cek kode Worker.' };
       } catch (_) { return { ok: false, err: 'Langkah 4 gagal: POST ke /activate diblokir. Worker harus membalas permintaan OPTIONS (preflight) dengan status 204 dan header Access-Control-Allow-Methods / Allow-Headers: content-type.' }; }
