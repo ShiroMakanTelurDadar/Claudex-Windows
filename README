@@ -1,0 +1,334 @@
+# Claudex
+
+Android app to manage several Claude accounts, track usage limits, and continue stopped projects with one tap.
+Aplikasi Android untuk mengelola beberapa akun Claude, memantau limit pemakaian, dan melanjutkan project yang terhenti dengan satu ketukan.
+
+- [English](#english)
+- [Bahasa Indonesia](#bahasa-indonesia)
+
+---
+
+## English
+
+### What it does
+
+Claudex keeps a list of your Claude accounts. Each account opens in its own browser session inside the app (Firefox engine, GeckoView), so every account has a separate login. A small extension reads the claude.ai page and reports what it sees to the app.
+
+Main features:
+
+- **Separate login per account.** Cookies are not shared between accounts.
+- **Free / Limit status.** Switch an account to Limit when it hits the usage limit. The app also switches it automatically when it detects the limit.
+- **Limit detection.** The app detects the banner "You are out of free messages until 12:30 PM" and the popup "Upgrade to keep chatting ... It resets at 2:50 PM". The reset time is read from the text.
+- **Manual reset time.** If the time read by the app is wrong, tap the Reset column of the account and set your own time (date and time, or +1, +2, +3, +5 hours). A manual time is kept until the limit ends or you choose "Use automatic".
+- **Pending projects.** Add the names of projects that were stopped by the limit. Each one becomes a Continue command.
+- **Continue button.** When a "Continue" or "Try again" button is visible in the Claude chat, the account turns green and the Continue button becomes active. Tapping it opens the chat and presses that button. If the button is not there, the app types the command into the chat and sends it.
+- **Automatic continue.** When the limit time ends, the app continues the next pending project by itself (only while the app is open).
+- **Check accounts.** The "Cek semua akun" button checks every account in the background. The ⟳ button on an account checks only that account.
+- **Automatic check.** Choose Off, 30 minutes, 1 hour, 2 hours, or 5 hours. The default is 1 hour.
+- **Browser floating button.** Inside the account browser there is one small floating button (like iPhone AssistiveTouch). Tap it to reveal the Home (back to the app) and Refresh buttons. It can be dragged anywhere, snaps to the left or right edge, and remembers its position. When left alone for a few seconds, its color fades to gray and it becomes slightly transparent; touching it restores the color.
+- **Themes.** Petronas, Oracle, and Lite. Lite uses plain flat colors with no wallpaper, images, or looping animations (lighter on the phone).
+- **Notes.** Optional colored notes for each account.
+- **Backup.** Export all accounts as text and import them back.
+- **Notification.** A system notification is scheduled for the reset time, even when the app is closed.
+
+### Limits you should know about
+
+- **Email login needs one manual step.** The app fills in the email address, but the login link sent by Claude must be opened by you. The app cannot press a button inside an email. The old "read the code from Gmail" feature was removed for this reason.
+- **Automatic check only runs while the app is open.** If the schedule passes while the app is closed, the check runs as soon as you open the app again.
+- **Page text can change.** The detection depends on the wording of claude.ai. If Claude changes its wording, update the patterns at the top of `www/limitwatch/content.js`.
+- **The Continue / Try again detection is broad.** Any visible button with exactly that text turns the account green, even when there is no limit.
+- **Android arm64 only.** The build includes GeckoView for arm64 devices to keep the APK small.
+
+### How to use
+
+1. **Add an account.** Type a name (an email address works best) and tap "+ Tambah".
+2. **Connect the account.** Tap the 🔗 button. The in-app browser opens claude.ai. Fill in the email in the account detail panel first if the account name is not an email. Log in. The login stays saved for that account only.
+3. **Mark a limit.** When an account hits the limit, the app usually detects it and switches the account to Limit with the reset time. You can also turn the switch yourself. The time shown in the Reset column is the time the limit ends.
+4. **Fix the reset time if needed.** Tap the Reset column, pick the correct time, and save.
+5. **Add pending projects.** Open the account detail (tap the account name or the arrow) and add the project names that were stopped.
+6. **Continue.** When the Continue button is active (blue when ready, green when Continue / Try again was seen in the chat), tap it. The browser opens the chat and continues.
+7. **Check accounts.** Use "Cek semua akun" or the ⟳ on one account. Close the in-app browser first, because a check cannot run while it is open.
+8. **Set the automatic check.** Use the "Auto cek" menu at the top.
+
+Status labels on each row:
+
+| Label | Meaning |
+| --- | --- |
+| Free | No limit active |
+| Limit | Limit active, waiting for the reset time |
+| Paused | Limit active and projects are waiting |
+| Running | Claude is working in the chat |
+| Ready | The limit ended and projects are ready to continue |
+| Resume | A Continue / Try again button was seen in the chat |
+
+### Answer mode (new)
+
+Hold the app-logo button (bottom right) for 0.5 s, then pick **💬** (Answer mode) or **🔮** (relay page). Pick ONE account. There is no chat window any more: a small **▶** button appears in the top-left corner of the screen, on top of any app.
+
+- **Tap ▶:** the app photographs the screen, reads the text (OCR), and sends it to the chosen account (invisible session) as a `.md` file plus the screenshot, with the secret activation message of the **scx-jawab** skill. The button shows … while the AI works and ! on an error.
+- **Answer card:** Claude replies with a machine code `[[SCX|no|key|text]]`, the explanation after `[[SCX-INFO]]`, and `[[SCX-END]]` at the end. The app shows ONLY a card with the main answer highlighted (yellow). The explanation (why this answer, why the others are not) stays hidden until you tap **Lihat penjelasan** on the card. The card has ✕ to close and follows the ▶ button when you drag it. The 💬 button still opens the raw chat.
+- **Skill required:** install `scx-jawab-v1.0.skill` on every account you use for Answer mode (Relay drawer > 🧩 Pasang skill). The skill only runs when the message is exactly the secret code sent by the app together with the app's `catatan-materi-*.md` file; any other message gets a normal reply. If a reply has no code, the app reports "Jawaban tanpa kode" and opens the chat so you can read it.
+- **Hold ▶ for 1 second:** Answer mode turns off (short vibration). The ▶ button can also be dragged; its position is remembered.
+- **Opacity slider** (10% to 100%) in the Answer mode dialog and in the bar at the bottom of the app. It changes the ▶ button and the answer card together, live.
+- The answer card sits under the ▶ button (above it if there is no room) and closes when you tap ▶ again for the next question.
+- **Everything else is paused while it is on:** manual and automatic checks, bait, auto-continue, schedules, background checks and relay projects.
+- **Two permissions:** "Display over other apps" (hidden Claude session) and the Accessibility service **Claudex Mode Jawab** (reads the screen text, draws the button and answer card). Turn the service on in Settings > Accessibility. On Android 13+ a sideloaded app may show it greyed out: App info > ⋮ > "Allow restricted settings". The dialog has buttons for both.
+- One Claude chat is reused for 6 questions, then a new chat starts. Needs the new APK and extension 1.33.
+- **Limit:** it reads what the other app exposes to Accessibility. If an app draws its question as an image or hides it from Accessibility, nothing is read ("Teks layar tidak terbaca"). **Not tested on a device yet.**
+
+### Relay projects (new, first version)
+
+Button "📁 Proyek estafet" under the tools row. A project is split into small steps. Each step runs in a NEW chat of the next usable account, so a limit in the middle of a step only costs that step.
+
+- **Plan (step 0):** the brief goes to the first account, which must answer with a JSON plan (steps, output files, which earlier files each step needs). Saved as `State/plan.json`.
+- **Each step:** a hand-off prompt is built by the app (project summary, `progress.md`, only the needed Out files). Claude must write every file as a line `FILE: path` plus one code block, with no sandbox and no commands. The app copies the reply while it streams, so complete code blocks survive a limit.
+- **Limit in the middle:** the account is marked Limit with its reset time, complete files are kept, and the same step is asked again on the next account for the missing files only. If all accounts are limited the job waits and a notification is set for the earliest reset.
+- **Storage:** `<app files>/Projects/<name>/{In,Out,State}`. "⬇ Hasil" copies Out files to Download. State holds `job.json`, `plan.json`, `progress.md`, `log.jsonl`, and `raw/` (raw replies and conversation data).
+- **"🔬 Uji chat":** reads the conversation data of a chat from claude.ai's internal API and saves it as `dump-....json` in Download. Use it on a chat cut by the limit to see what the server kept (sandbox commands, files, text before the limit).
+- **Not done yet:** SD card / Google Drive, video rendering. (Zip attachments and zip downloads already work.) The internal API is unofficial and may change.
+- **Pure logic tests:** `www/relay-core.js` has no device code and can be tested in Node.
+
+### Shirovideo mode (skill installed on every account)
+
+When creating a relay project choose a type: **Claudex** (free, no skill, limited: 3 steps, 3 attachments, 2 MB per file, 3000-character brief, 3 accounts and 3 projects), **Claudex S** (premium, unlocked as a bonus by any purchased package: Doc, vid, extra accounts or VIP; the same plain relay without those limits, and short chat replies to save quota), **Claudex Doc**, or **Claudex vid** (skill shirovideo). Install `shirovideo-v2.4.skill` (same version) on every account of the pool first, and keep Code execution on. The skill makes its own stages and checkpoints, so the app does not plan anything.
+
+- **First session:** the app sends "Pakai skill shirovideo ..." with your description and the files in `In/` (project zip, GLB, `narration.mp3`, `narration.srt`, txt; up to 10 files).
+- **Output:** after every session the app downloads the skill files from the chat: `CHECKPOINT_<slug>.zip`, `LANJUT_DI_AKUN_LAIN_<slug>.txt`, the final `<slug>.zip`, and `KEBUTUHAN_ASET_<slug>.txt`. They are saved in `Out/`. This also runs when the account hit the limit.
+- **Limit in the middle:** the account is marked Limit, the latest checkpoint is attached to a NEW chat of the next account with the message from the LANJUT txt. The skill resumes from the next stage. Only the stage that was running when the limit hit is lost: the app tells the skill to save a checkpoint after EVERY stage, not only at its save points (skill v2.4 also packs automatically on every `done`).
+- **Progress:** read from the LANJUT txt (`N/M tahap`) and shown on the project card and chat page.
+- **Done:** when the final zip arrives. Render it on your laptop (`npm install`, `npm run prep`, `npx tsc --noEmit`, `npm run studio`, `npm run render`).
+- **Stop rule:** two different accounts in a row that give no new checkpoint stop the job (so no third account is wasted). Check that the skill is active and Code execution is on in those accounts. Free plans may not allow skills at all; test one account by hand first.
+- **Not tested on a device yet:** whether files can still be downloaded from a chat after the limit. Use "Uji file" and "Uji chat" to check.
+- **Generic mode** ("Umum") is unchanged: Claude writes its own plan, one zip per step.
+
+### Install a skill on all accounts
+
+Relay drawer, button **🧩 Pasang skill**. Pick a `.skill` file (for example `shirovideo-v2.4.skill`), tick the accounts, tap Pasang. The app opens each account in the hidden session, opens claude.ai/plugins, presses Add > Upload plugin, attaches the file (or drops it if no file input appears), confirms the dialog, and reports one line per account (installed / already there / not logged in / failed).
+
+- "Try to overwrite" is on by default so an account with an older version gets the new one. If claude.ai refuses because the skill already exists, that account is reported as failed: remove the old skill there by hand and run again.
+- The file is kept in app storage only while needed: it is deleted automatically once every ticked account is installed. If some accounts fail it stays so you can tap Pasang again (accounts already done are skipped); "Buang file" deletes it by hand.
+- Needs the new APK (native change) and extension 1.26.
+- **Not tested on claude.ai yet.** The button search uses visible button text, so a wording change breaks it. On failure the line shows the visible buttons; adjust the regexes in `installSkill` in `www/limitwatch/content.js`. Tested only against mock pages.
+- Code execution must be on in each account. The app does not change that setting.
+
+### Build the APK (GitHub Actions)
+
+The APK is built by `.github/workflows/build-apk.yml`. It runs on every push to `main` or `master`, or by hand from the Actions tab (Run workflow).
+
+One-time setup: the build needs a fixed debug signing key so every build has the same signature and can be installed over the old one.
+
+1. Create the key on a computer with Java:
+
+   ```
+   keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+   ```
+
+2. Convert it to one line of text:
+
+   ```
+   base64 -w0 debug.keystore
+   ```
+
+3. In GitHub open Settings, Secrets and variables, Actions, and create a secret named `DEBUG_KEYSTORE_BASE64` with that text.
+4. Run the workflow. When it finishes, download the artifact `Claudex-apk` (kept for 3 days), unzip it, and install `app-debug.apk`.
+
+Keep `debug.keystore` safe. If you lose it, the next build has a different signature and you must uninstall the old app first, which removes its data. Export your data before that.
+
+### Project structure
+
+```
+.github/workflows/build-apk.yml   Build script for the APK
+capacitor.config.json             App name and id
+package.json                      Capacitor dependencies
+native/MainActivity.java          Android code: browser screen, checks, floating buttons
+www/index.html                    Page shell
+www/app.js                        App logic and screen
+www/gecko.js                      Makes Continue and Connect use the in-app browser
+www/styles.css                    Styles
+www/limitwatch/manifest.json      Browser extension manifest
+www/limitwatch/content.js         Reads the claude.ai page, fills email, presses Continue
+www/limitwatch/background.js      Passes messages between the page and the app
+```
+
+### Customizing
+
+- **Detection wording:** the patterns at the top of `www/limitwatch/content.js` (`LIMIT_RE`, `POPUP_RE`, `RESET_RE`, `RESUME_BTN_RE`).
+- **Reset time parsing:** `parseResetAt` in `www/app.js`.
+- **Automatic check choices:** `AUTO_OPTS` in `www/app.js`.
+- **Default command:** `DEFAULT_CMD` in `www/app.js`. Use `{project}` for the project name. Each account can also have its own command in its detail panel.
+
+### Troubleshooting
+
+- **The build fails with "Secret DEBUG_KEYSTORE_BASE64 belum diisi":** create the secret as described above.
+- **"Tutup browser aplikasi dulu, lalu cek lagi":** close the in-app browser, then run the check again.
+- **A limit is not detected:** open the account in the browser and check the exact wording on the page, then adjust the patterns in `content.js`. As a fallback, switch the account to Limit yourself and set the time manually.
+- **The command is typed but not sent:** the send button label may have changed. Update `SEND_SEL` in `content.js`. The command is also copied to the clipboard, so you can paste it.
+- **Login email is not filled in:** set the email in the account detail panel, or use an email address as the account name.
+
+---
+
+## Bahasa Indonesia
+
+### Fungsi aplikasi
+
+Claudex menyimpan daftar akun Claude kamu. Tiap akun dibuka di sesi browser sendiri di dalam aplikasi (mesin Firefox, GeckoView), jadi setiap akun punya login terpisah. Ekstensi kecil membaca halaman claude.ai dan melaporkannya ke aplikasi.
+
+Fitur utama:
+
+- **Login terpisah per akun.** Cookie tidak dibagi antar akun.
+- **Status Free / Limit.** Ubah akun ke Limit saat kena limit pemakaian. Aplikasi juga mengubahnya otomatis kalau mendeteksi limit.
+- **Deteksi limit.** Aplikasi mendeteksi banner "You are out of free messages until 12:30 PM" dan popup "Upgrade to keep chatting ... It resets at 2:50 PM". Jam reset dibaca dari teks itu.
+- **Waktu reset manual.** Kalau jam yang terbaca aplikasi salah, ketuk kolom Reset di baris akun lalu atur waktu sendiri (tanggal dan jam, atau +1, +2, +3, +5 jam). Waktu manual dipertahankan sampai limit selesai atau kamu pilih "Pakai otomatis".
+- **Project tertunda.** Tambahkan nama project yang terhenti karena limit. Tiap project menjadi satu command Continue.
+- **Tombol Continue.** Saat tombol "Continue" atau "Try again" terlihat di chat Claude, akun berubah hijau dan tombol Continue aktif. Kalau ditekan, aplikasi membuka chat lalu menekan tombol itu. Kalau tombolnya tidak ada, aplikasi mengetik command ke chat dan mengirimnya.
+- **Continue otomatis.** Saat waktu limit selesai, aplikasi melanjutkan project tertunda berikutnya sendiri (hanya saat aplikasi terbuka).
+- **Cek akun.** Tombol "Cek semua akun" mengecek semua akun di belakang layar. Tombol ⟳ di sebuah akun hanya mengecek akun itu.
+- **Cek otomatis.** Pilih Mati, 30 menit, 1 jam, 2 jam, atau 5 jam. Bawaannya 1 jam.
+- **Tombol melayang di browser.** Di dalam browser akun ada satu tombol melayang kecil (seperti AssistiveTouch iPhone). Ketuk untuk memunculkan tombol Home (kembali ke aplikasi) dan Refresh. Bisa digeser ke mana saja, menempel ke tepi kiri atau kanan, dan posisinya diingat. Kalau beberapa detik tidak disentuh, warnanya memudar jadi abu-abu dan sedikit transparan; disentuh lagi warnanya kembali.
+- **Tema.** Petronas, Oracle, dan Lite. Lite memakai warna polos tanpa wallpaper, gambar, atau animasi berulang (lebih ringan di HP).
+- **Note.** Catatan berwarna per akun (opsional).
+- **Backup.** Ekspor semua akun sebagai teks dan impor kembali.
+- **Notifikasi.** Notifikasi sistem dijadwalkan di jam reset, walau aplikasi tertutup.
+
+### Batasan yang perlu diketahui
+
+- **Login lewat email butuh satu langkah manual.** Aplikasi mengisi alamat email, tetapi link login dari Claude harus kamu buka sendiri. Aplikasi tidak bisa menekan tombol di dalam email. Fitur lama "baca kode dari Gmail" dihapus karena alasan ini.
+- **Cek otomatis hanya jalan saat aplikasi terbuka.** Kalau jadwal terlewat saat aplikasi tertutup, pengecekan langsung jalan begitu aplikasi dibuka lagi.
+- **Teks halaman bisa berubah.** Deteksi bergantung pada kata-kata di claude.ai. Kalau Claude mengubah kalimatnya, perbarui pola di bagian atas `www/limitwatch/content.js`.
+- **Deteksi Continue / Try again cukup luas.** Tombol apa pun yang terlihat dengan teks persis itu membuat akun hijau, walau tidak ada limit.
+- **Hanya Android arm64.** Build memakai GeckoView untuk perangkat arm64 supaya ukuran APK kecil.
+
+### Mode Jawab (baru)
+
+Tahan tombol ikon aplikasi (kanan bawah) 0,5 detik, lalu pilih **💬** (Mode Jawab) atau **🔮** (halaman estafet). Pilih SATU akun. Tidak ada jendela chat lagi: tombol kecil **▶** muncul di pojok kiri atas layar, di atas aplikasi apa pun.
+
+- **Ketuk ▶:** aplikasi memotret layar, membacanya jadi teks (OCR), lalu mengirimnya ke akun yang dipilih (sesi tak terlihat) sebagai file `.md` plus foto layar, bersama pesan aktivasi rahasia skill **scx-jawab**. Tombol menampilkan … saat AI bekerja dan ! kalau gagal.
+- **Kartu jawaban:** Claude membalas dengan kode mesin `[[SCX|no|kunci|isi]]`, penjelasan setelah `[[SCX-INFO]]`, dan penutup `[[SCX-END]]`. Aplikasi HANYA menampilkan kartu berisi jawaban utama yang di-highlight (kuning). Penjelasan (kenapa memilih jawaban itu dan kenapa jawaban lain bukan) tersembunyi sampai kamu menekan **Lihat penjelasan** di kartu. Kartu punya ✕ untuk menutup dan ikut bergeser kalau tombol ▶ digeser. Tombol 💬 tetap membuka chat aslinya.
+- **Butuh skill:** pasang `scx-jawab-v1.0.skill` di setiap akun yang dipakai untuk Mode Jawab (laci estafet > 🧩 Pasang skill). Skill hanya jalan kalau pesannya persis kode rahasia yang dikirim aplikasi bersama file `catatan-materi-*.md` dari aplikasi; pesan lain dibalas biasa. Kalau balasan tanpa kode, aplikasi memberi tahu "Jawaban tanpa kode" dan membuka chat supaya balasannya bisa dibaca.
+- **Tahan ▶ 1 detik:** Mode Jawab mati (getar singkat). Tombol ▶ juga bisa digeser; posisinya diingat.
+- **Slider keburaman** (10% sampai 100%) ada di dialog Mode Jawab dan di bilah bawah aplikasi. Mengubah tombol ▶ dan kartu jawaban sekaligus, langsung berlaku.
+- Kartu jawaban muncul di bawah tombol ▶ (di atasnya kalau tidak muat) dan menutup saat ▶ diketuk lagi untuk soal berikutnya.
+- **Semua fitur lain dijeda selama aktif:** cek manual dan otomatis, pancingan, auto-continue, jadwal, cek latar belakang, dan proyek estafet.
+- **Dua izin:** "Tampil di atas aplikasi lain" (sesi Claude tersembunyi) dan layanan Aksesibilitas **Claudex Mode Jawab** (membaca teks layar, menggambar tombol dan kartu jawaban). Nyalakan layanannya di Pengaturan > Aksesibilitas. Di Android 13+ aplikasi dari luar Play Store bisa tampil abu-abu: Info aplikasi > ⋮ > "Izinkan setelan terbatas". Dialognya punya tombol untuk keduanya.
+- Satu chat Claude dipakai untuk 6 soal, lalu chat baru. Butuh APK baru dan ekstensi 1.33.
+- **Batas:** yang dibaca hanya teks yang dibuka aplikasi lain ke Aksesibilitas. Kalau soalnya berupa gambar atau disembunyikan dari Aksesibilitas, tidak ada yang terbaca ("Teks layar tidak terbaca"). **Belum dicoba di perangkat.**
+
+### Cara pakai
+
+1. **Tambah akun.** Ketik nama (alamat email paling pas) lalu ketuk "+ Tambah".
+2. **Hubungkan akun.** Ketuk tombol 🔗. Browser aplikasi membuka claude.ai. Isi dulu email di panel detail akun kalau nama akun bukan email. Lalu login. Login hanya tersimpan untuk akun itu.
+3. **Tandai limit.** Saat akun kena limit, aplikasi biasanya mendeteksinya dan mengubah akun ke Limit beserta jam reset. Kamu juga bisa menggeser saklarnya sendiri. Jam di kolom Reset adalah waktu limit berakhir.
+4. **Perbaiki jam reset kalau salah.** Ketuk kolom Reset, pilih waktu yang benar, lalu simpan.
+5. **Tambah project tertunda.** Buka detail akun (ketuk nama akun atau panahnya) lalu tambahkan nama project yang terhenti.
+6. **Continue.** Saat tombol Continue aktif (biru kalau siap, hijau kalau Continue / Try again terlihat di chat), ketuk. Browser membuka chat dan melanjutkan.
+7. **Cek akun.** Pakai "Cek semua akun" atau ⟳ di satu akun. Tutup dulu browser aplikasi, karena pengecekan tidak bisa jalan saat browser terbuka.
+8. **Atur cek otomatis.** Pakai menu "Auto cek" di bagian atas.
+
+Arti label di tiap baris:
+
+| Label | Arti |
+| --- | --- |
+| Free | Tidak ada limit |
+| Limit | Limit aktif, menunggu jam reset |
+| Paused | Limit aktif dan ada project menunggu |
+| Running | Claude sedang bekerja di chat |
+| Ready | Limit selesai dan project siap dilanjutkan |
+| Resume | Tombol Continue / Try again terlihat di chat |
+
+### Proyek estafet (baru, versi pertama)
+
+Tombol "📁 Proyek estafet" di bawah baris alat. Proyek dipecah jadi langkah kecil. Tiap langkah jalan di chat BARU milik akun berikutnya yang bisa dipakai, jadi limit di tengah langkah hanya merugikan langkah itu.
+
+- **Rencana (langkah 0):** brief dikirim ke akun pertama, yang harus menjawab dengan rencana JSON (langkah, file hasil, file lama yang dibutuhkan tiap langkah). Disimpan sebagai `State/plan.json`.
+- **Tiap langkah:** paket serah-terima dibuat aplikasi (ringkasan proyek, `progress.md`, hanya file Out yang dibutuhkan). Claude diminta menulis tiap file sebagai baris `FILE: path` plus satu blok kode, tanpa sandbox dan tanpa perintah. Aplikasi menyalin balasan selagi mengalir, jadi blok kode yang sudah utuh selamat dari limit.
+- **Limit di tengah langkah:** akun ditandai Limit beserta jam resetnya, file yang utuh disimpan, dan langkah yang sama diminta ulang di akun berikutnya hanya untuk file yang kurang. Kalau semua akun limit, job menunggu dan notifikasi dipasang di jam reset paling awal.
+- **Penyimpanan:** `<folder app>/Projects/<nama>/{In,Out,State}`. "⬇ Hasil" menyalin file Out ke Download. State berisi `job.json`, `plan.json`, `progress.md`, `log.jsonl`, dan `raw/` (balasan mentah dan data percakapan).
+- **"🔬 Uji chat":** membaca data percakapan sebuah chat lewat API internal claude.ai dan menyimpannya sebagai `dump-....json` di Download. Pakai pada chat yang terpotong limit untuk melihat apa yang disimpan server (perintah sandbox, file, teks sebelum limit).
+- **Belum ada:** SD card / Google Drive, render video. (Lampiran zip dan unduh zip sudah jalan.) API internal tidak resmi dan bisa berubah.
+- **Uji logika:** `www/relay-core.js` tidak berisi kode perangkat dan bisa diuji di Node.
+
+### Mode Shirovideo (skill terpasang di semua akun)
+
+Saat membuat proyek estafet pilih jenis: **Claudex** (gratis, tanpa skill, ada batas: 3 tahap, 3 lampiran, 2 MB per file, brief 3000 karakter, 3 akun dan 3 proyek), **Claudex S** (premium, terbuka sebagai bonus oleh paket apa pun: Doc, vid, tambahan akun, atau VIP; estafet biasa yang sama tanpa batas itu, balasan chat singkat supaya jatah awet), **Claudex Doc**, atau **Claudex vid** (skill shirovideo). Pasang dulu `shirovideo-v2.4.skill` (versi sama) di SEMUA akun pool dan biarkan Code execution menyala. Skill membuat tahap dan checkpoint sendiri, jadi aplikasi tidak menyusun rencana.
+
+- **Sesi pertama:** aplikasi mengirim "Pakai skill shirovideo ..." berisi deskripsimu dan file di `In/` (zip proyek, GLB, `narration.mp3`, `narration.srt`, txt; maksimal 10 file).
+- **Keluaran:** tiap sesi selesai, aplikasi mengunduh file skill dari chat: `CHECKPOINT_<slug>.zip`, `LANJUT_DI_AKUN_LAIN_<slug>.txt`, `<slug>.zip` akhir, dan `KEBUTUHAN_ASET_<slug>.txt`. Disimpan di `Out/`. Ini juga jalan saat akun kena limit.
+- **Limit di tengah jalan:** akun ditandai Limit, checkpoint terbaru dilampirkan ke chat BARU akun berikutnya bersama pesan dari txt LANJUT. Skill lanjut dari tahap berikutnya. Hanya tahap yang sedang berjalan saat limit yang hilang: aplikasi menyuruh skill menyimpan checkpoint SETELAH SETIAP tahap, bukan hanya di titik simpannya (skill v2.4 juga otomatis pack di setiap `done`).
+- **Kemajuan:** dibaca dari txt LANJUT (`N/M tahap`), tampil di kartu proyek dan halaman chat.
+- **Selesai:** saat zip akhir tiba. Render di laptop (`npm install`, `npm run prep`, `npx tsc --noEmit`, `npm run studio`, `npm run render`).
+- **Aturan berhenti:** dua akun BERBEDA berturut-turut tanpa checkpoint baru menghentikan job (akun ketiga tidak dibuang). Cek skill aktif dan Code execution menyala di akun itu. Paket gratis mungkin tidak boleh memasang skill; coba dulu manual di satu akun.
+- **Belum diuji di perangkat:** apakah file masih bisa diunduh dari chat setelah limit. Pakai "Uji file" dan "Uji chat" untuk memeriksa.
+- **Mode umum** ("Umum") tidak berubah: Claude menulis rencana sendiri, satu zip per langkah.
+
+### Pasang skill ke semua akun
+
+Laci estafet, tombol **🧩 Pasang skill**. Pilih file `.skill` (mis. `shirovideo-v2.4.skill`), centang akun, ketuk Pasang. Aplikasi membuka tiap akun di sesi tersembunyi, membuka claude.ai/plugins, menekan Add > Upload plugin, memasang file (atau menjatuhkannya kalau input file tidak muncul), mengonfirmasi dialog, lalu melaporkan satu baris per akun (terpasang / sudah ada / belum login / gagal).
+
+- "Coba timpa" menyala secara bawaan supaya akun dengan versi lama mendapat versi baru. Kalau claude.ai menolak karena skill sudah ada, akun itu dilaporkan gagal: hapus skill lama di akun itu secara manual lalu jalankan lagi.
+- File hanya disimpan di penyimpanan aplikasi selama dibutuhkan: dihapus otomatis begitu semua akun terpilih terpasang. Kalau ada akun gagal, file tetap ada supaya bisa Pasang lagi (akun yang sudah selesai dilewati); "Buang file" menghapusnya manual.
+- Butuh APK baru (ada perubahan native) dan ekstensi 1.26.
+- **Belum diuji di claude.ai.** Pencarian tombol memakai teks tombol yang terlihat, jadi perubahan kata-kata di situs bisa merusaknya. Saat gagal, baris hasil memuat daftar tombol yang terlihat; sesuaikan regex di `installSkill` pada `www/limitwatch/content.js`. Baru diuji pada halaman tiruan.
+- Code execution harus menyala di tiap akun. Aplikasi tidak mengubah pengaturan itu.
+
+### Build APK (GitHub Actions)
+
+APK dibuat oleh `.github/workflows/build-apk.yml`. Workflow jalan tiap push ke `main` atau `master`, atau manual dari tab Actions (Run workflow).
+
+Persiapan sekali saja: build butuh kunci debug yang tetap supaya semua build punya tanda tangan yang sama dan bisa dipasang menimpa versi lama.
+
+1. Buat kunci di komputer yang punya Java:
+
+   ```
+   keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+   ```
+
+2. Ubah jadi satu baris teks:
+
+   ```
+   base64 -w0 debug.keystore
+   ```
+
+3. Di GitHub buka Settings, Secrets and variables, Actions, lalu buat secret bernama `DEBUG_KEYSTORE_BASE64` berisi teks itu.
+4. Jalankan workflow. Setelah selesai, unduh artifact `Claudex-apk` (disimpan 3 hari), ekstrak, lalu pasang `app-debug.apk`.
+
+Simpan `debug.keystore` dengan aman. Kalau hilang, build berikutnya punya tanda tangan berbeda dan aplikasi lama harus dihapus dulu, sehingga datanya ikut hilang. Ekspor data sebelum itu.
+
+### Struktur project
+
+```
+.github/workflows/build-apk.yml   Skrip build APK
+capacitor.config.json             Nama dan id aplikasi
+package.json                      Dependensi Capacitor
+native/MainActivity.java          Kode Android: layar browser, pengecekan, tombol melayang
+www/index.html                    Kerangka halaman
+www/app.js                        Logika dan tampilan aplikasi
+www/gecko.js                      Membuat Continue dan Connect memakai browser aplikasi
+www/styles.css                    Gaya tampilan
+www/limitwatch/manifest.json      Manifest ekstensi browser
+www/limitwatch/content.js         Membaca halaman claude.ai, isi email, menekan Continue
+www/limitwatch/background.js      Meneruskan pesan antara halaman dan aplikasi
+```
+
+### Kustomisasi
+
+- **Kata-kata deteksi:** pola di bagian atas `www/limitwatch/content.js` (`LIMIT_RE`, `POPUP_RE`, `RESET_RE`, `RESUME_BTN_RE`).
+- **Pembacaan jam reset:** `parseResetAt` di `www/app.js`.
+- **Pilihan cek otomatis:** `AUTO_OPTS` di `www/app.js`.
+- **Command bawaan:** `DEFAULT_CMD` di `www/app.js`. Pakai `{project}` untuk nama project. Tiap akun juga bisa punya command sendiri di panel detailnya.
+
+### Pemecahan masalah
+
+- **Build gagal dengan pesan "Secret DEBUG_KEYSTORE_BASE64 belum diisi":** buat secret seperti penjelasan di atas.
+- **"Tutup browser aplikasi dulu, lalu cek lagi":** tutup browser aplikasi, lalu jalankan cek lagi.
+- **Limit tidak terdeteksi:** buka akun di browser dan lihat kalimat persis di halaman, lalu sesuaikan pola di `content.js`. Sebagai cadangan, ubah akun ke Limit sendiri dan atur jamnya manual.
+- **Command terketik tapi tidak terkirim:** nama tombol kirim mungkin berubah. Perbarui `SEND_SEL` di `content.js`. Command juga disalin ke clipboard, jadi bisa ditempel manual.
+- **Email login tidak terisi:** isi email di panel detail akun, atau pakai alamat email sebagai nama akun.
+
+## Estafet di latar belakang (native)
+
+Saat aplikasi di belakang atau layar mati, JavaScript tampilan utama dibekukan Android, jadi hasil satu tahap baru terbaca saat layar menyala.
+Untuk itu `NativeChain` (MainActivity.java) menangani jalur lancar sendiri: zip terunduh -> simpan ke Out/ -> perbarui job.json, progress.md,
+log -> kirim tahap berikutnya dengan akun yang sama. Kalau zip belum terunduh, native mengambil ulang dari chat yang sama satu kali.
+Kejadian lain (limit, gagal, syarat Wi-Fi/charger, zip besar di data seluler, aplikasi dibuka, pecah tahap) diserahkan kembali ke JS lewat
+hasil `bait` (`res.chain`). Dimatikan lewat Pengaturan estafet ("Lanjutkan tahap di latar belakang").
+Prompt tahap berikutnya disusun JS di depan dengan placeholder `@@PROGRESS@@`; native hanya mengisi bagian progres dari hasil tahap sebelumnya.
