@@ -232,3 +232,10 @@ body:has(#modal, #auth, .rmodal, .rdrawer.open, .hdrawer.open, .rbackdrop.show, 
 .cflist { max-height: 26vh; }
 /* Tombol Pecah tahap: tanpa animasi detak */
 .splitbeat.on { animation: none; box-shadow: none; }
+
+/* Tombol Revisi (panel samping, di bawah Output file, di atas List akun): redup dan mati sampai proyek selesai, lalu menyala */
+.revbtn { color: var(--text, #fff); background: rgba(var(--cyan-rgb), .06); border: 1px solid rgba(var(--cyan-rgb), .3); opacity: .4; margin: 2px 0 6px; }
+.revbtn.on { opacity: 1; background: rgba(var(--cyan-rgb), .14); border-color: rgba(var(--cyan-rgb), .85); }
+.revbtn[hidden] { display: none; }
+.revbtn:active:not(:disabled) { transform: scale(.97); }
+.revta { width: 100%; box-sizing: border-box; min-height: 110px; max-height: 40vh; resize: vertical; }
