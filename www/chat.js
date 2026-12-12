@@ -978,6 +978,19 @@
       b.addEventListener('click', (e) => { stop(e); if (menuOpen) pick(b.dataset.act); });
       b.addEventListener('contextmenu', (e) => e.preventDefault());
     });
+    // Mouse (Windows): arahkan kursor ke tombol, menu langsung terbuka tanpa klik-tahan. Menutup sendiri sesaat setelah kursor pergi.
+    // Hanya untuk pointerType "mouse": sentuhan di HP tetap tahan 0,5 detik seperti biasa.
+    let hoverT = 0;
+    const isMouse = (e) => e.pointerType !== 'touch' && e.pointerType !== 'pen';
+    const hoverKeep = () => clearTimeout(hoverT);
+    const hoverLeave = () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (menuOpen && !d) closeMenu(); }, 450); };
+    h.addEventListener('pointerenter', (e) => { if (!isMouse(e)) return; hoverKeep(); if (!menuOpen && !d && !topPage()) openMenu(); });
+    h.addEventListener('pointerleave', (e) => { if (isMouse(e)) hoverLeave(); });
+    h.addEventListener('pointermove', (e) => { if (isMouse(e) && menuOpen && !d) { hoverKeep(); armIdle(); } });
+    actEls.forEach((b) => {
+      b.addEventListener('pointerenter', (e) => { if (isMouse(e)) { hoverKeep(); armIdle(); hot(b.dataset.act); } });
+      b.addEventListener('pointerleave', (e) => { if (isMouse(e)) { hot(''); hoverLeave(); } });
+    });
     // Ketuk di luar ikon saat menu terbuka: menu menutup
     shield.addEventListener('click', (e) => { stop(e); closeMenu(); });
     shield.addEventListener('pointerdown', (e) => { stop(e); if (menuOpen) closeMenu(); });
@@ -987,6 +1000,5 @@
       .observe(document.body, { attributes: true, attributeFilter: ['class'], childList: true });
   }
   buildHandle();
-
   window.ChatPage = { open: openList, close: closeList };
 })();
