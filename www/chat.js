@@ -995,7 +995,7 @@
     // dx, dy = arah ikon dari pusat tombol; delay = jeda munculnya (ms)
     const ACTS = [
       { key: 'estafet', icon: '🔮', label: 'Claudex estafet', dx: 0, dy: -1, delay: 0, run: () => openList() },
-      { key: 'jawab', icon: '💬', label: 'Mode Jawab', dx: -1, dy: 0, delay: 70, run: () => { if (window.AnswerMode && window.AnswerMode.open) window.AnswerMode.open(); else toast('Mode Jawab belum termuat. Pasang APK terbaru.'); } },
+      { key: 'jawab', icon: '💬', label: 'Mode Jawab', dx: -1, dy: 0, delay: 70, run: () => toast('⚠️ Fitur masih dalam tahap pengembangan.', 3500) },   // sementara: Mode Jawab (AnswerMode.open) dinonaktifkan
     ];
     const actEls = ACTS.map((a) => {
       const b = el('button', { type: 'button', class: 'pgact', 'aria-label': a.label, title: a.label, text: a.icon });
@@ -1091,7 +1091,9 @@
     let hoverT = 0;
     const isMouse = (e) => e.pointerType !== 'touch' && e.pointerType !== 'pen';
     const hoverKeep = () => clearTimeout(hoverT);
-    const hoverLeave = () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (menuOpen && !d) closeMenu(); }, 450); };
+    // Kursor meninggalkan tombol navigasi (dan ikon pilihan): ikon langsung menciut masuk lagi (jeda 120 ms hanya untuk menyeberangi celah ke ikon).
+    // Muncul lagi hanya saat kursor diarahkan ke tombol navigasi.
+    const hoverLeave = () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (menuOpen && !d) closeMenu(); }, 120); };
     h.addEventListener('pointerenter', (e) => { if (!isMouse(e)) return; hoverKeep(); if (!menuOpen && !d && !topPage()) openMenu(); });
     h.addEventListener('pointerleave', (e) => { if (isMouse(e)) hoverLeave(); });
     h.addEventListener('pointermove', (e) => { if (isMouse(e) && menuOpen && !d) { hoverKeep(); armIdle(); } });
