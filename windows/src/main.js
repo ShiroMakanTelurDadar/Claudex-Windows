@@ -562,6 +562,12 @@ let keepBlocker = null;
 const relayAlarms = new Map();
 
 const plugins = {
+  // Bubble Pembaruan di menu Control (lihat www/control.js)
+  Updater: {
+    info: () => updater.info(),
+    check: () => updater.checkQuiet(),
+    install: () => { updater.install(); },
+  },
   Preferences: {
     get: ({ key }) => ({ value: Object.prototype.hasOwnProperty.call(loadPrefs(), key) ? loadPrefs()[key] : null }),
     set: ({ key, value }) => { loadPrefs()[key] = String(value); savePrefs(); },
