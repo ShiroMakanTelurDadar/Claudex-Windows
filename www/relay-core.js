@@ -653,7 +653,61 @@
     ];
   }
 
-  function typedStageRules(t, zip, prevZip, last, brief) {
+  // ---------- Revisi: tahap tambahan di ujung rencana proyek yang sudah selesai ----------
+  // Tahap revisi melampirkan zip hasil akhir sebelumnya, mengerjakan permintaan revisi, lalu menghasilkan zip hasil akhir yang baru (stage_NN.zip berikutnya).
+  // Hanya jenis s (Claudex S), doc (Claudex Doc), dan shiro (Claudex vid). Claudex gratis dan proyek lama tanpa jenis tidak punya revisi.
+  const REVISION_MAX = 1800;   // panjang maksimal teks revisi (instructions tahap dibatasi 2500 karakter)
+  const canRevise = (t) => t === 's' || t === 'doc' || t === 'shiro';
+  function revisionStep(type, index, text, n) {
+    const t = String(text || '').trim().slice(0, REVISION_MAX);
+    return {
+      id: 's' + (index + 1),
+      title: `Revisi ${n}`,
+      instructions: `REVISI dari pemilik proyek (kerjakan semua poin, ini prioritas utama; yang tidak disebut jangan diubah):\n${t}`,
+      zip: stageName(index),
+      revision: true,
+    };
+  }
+  function revisionStageRules(t, zip, prevZip, brief) {
+    if (t === 'doc') {
+      const fin = isFormatBrief(brief) ? '<nama lampiran>-format.docx' : 'laporan.docx';
+      return [
+        'ATURAN TAHAP (wajib, jenis Doc, REVISI):',
+        '- Ini REVISI laporan yang sudah jadi, bukan laporan baru. Ruang kerja: /home/claude/laporan.',
+        `- Lampiran chat ini: \`${prevZip}\` = hasil akhir sebelumnya (hanya berisi file .docx; isi.json dan file kerja lain TIDAK ada). Ekstrak zip itu, lalu ubah file .docx-nya langsung dengan python-docx atau skrip skill (rapikan_docx.py, sesuaikan_format.py). Jangan menulis ulang dari nol dan jangan mengubah bagian yang tidak diminta.`,
+        '- Baca SKILL.md skill laporan-akademik untuk cara mengedit .docx yang sudah ada. Referensi baru hanya yang benar-benar dilihat di chat ini; jangan mengarang. Sitasi dan daftar pustaka tetap konsisten setelah revisi.',
+        `- Nama file di dalam zip tetap sama persis dengan file di lampiran (\`${fin}\`). Jangan ganti nama dan jangan membuat file .docx kedua.`,
+        '- Setelah mengubah: periksa dengan `baca_format.py` (bila ada) bahwa font, ukuran, dan margin masih sesuai brief, dan perbaiki semua `GAGAL`.',
+        ...docZipRules(zip, true, fin),
+        '- Akhiri jawaban dengan satu blok kode berbahasa `state` (maksimal 8 baris): perubahan yang diterapkan, poin revisi yang tidak bisa dipenuhi, asumsi.',
+      ].join('\n');
+    }
+    if (t === 'shiro') {
+      return [
+        'ATURAN TAHAP (wajib, jenis Shiro, REVISI):',
+        '- Ini REVISI video yang sudah jadi, bukan video baru. Ruang kerja: /home/claude/work/<slug>, slug = nama proyek dalam huruf kecil. Skill ada di folder skill shirovideo (<skill>).',
+        `- Lampiran chat ini: \`${prevZip}\` = zip hasil akhir sebelumnya. Ekstrak. Kalau di dalamnya ada checkpoint, pulihkan dengan \`python3 <skill>/scripts/checkpoint.py resume ${prevZip} --out /home/claude/work\`; kalau tidak, ekstrak langsung ke /home/claude/work. Baca plan/brief.md supaya brief tidak ditanya ulang.`,
+        '- Ubah HANYA file yang berkaitan dengan permintaan revisi (naskah, narasi, scenes, kode scene/pose/kamera/overlay, dsb.). Jangan mengubah mesin skill dan jangan membuat ulang dari nol. Narasi tetap bahasa Inggris. Kalau narasi atau scene berubah, perbarui file turunannya (timing, subtitle, prompt) supaya tetap sinkron.',
+        '- Tidak ada render, tidak ada npm install, tidak ada tsc.',
+        `- Setelah selesai: perbarui KEBUTUHAN_ASET_<slug>.txt (make_asset_list.py) di dalam folder proyek, lalu kemas zip final: \`python3 <skill>/scripts/build_project.py zip --project <proyek> --zip /mnt/user-data/outputs/${zip}\`.`,
+        '- Setelah zip jadi, tampilkan HANYA zip itu (present_files). Jangan menampilkan CHECKPOINT_*.zip atau file lain dan jangan menulis zip lain. Zip harus di bawah 25 MB.',
+        '- Akhiri jawaban dengan satu blok kode berbahasa `state` (maksimal 8 baris): perubahan yang diterapkan, poin revisi yang tidak bisa dipenuhi, asumsi.',
+      ].join('\n');
+    }
+    return [
+      'ATURAN TAHAP (wajib, jenis Claudex S, REVISI):',
+      '- Ini REVISI hasil yang sudah jadi, bukan proyek baru. Ruang kerja: /home/claude/kerja.',
+      `- Lampiran chat ini: \`${prevZip}\` = hasil akhir sebelumnya (isi folder kerja). Ekstrak ke /home/claude, ubah HANYA yang diminta di TUGAS. File lain, format, dan nama file tetap seperti semula.`,
+      '- Kerjakan semua poin revisi. Poin yang tidak bisa dipenuhi disebut di blok `state`.',
+      '- Tambahkan bagian \"Revisi\" di CATATAN.md (ringkas: apa yang diubah). Isi lama CATATAN.md jangan dihapus.',
+      `- Hasil akhir tahap ini = SATU file zip bernama persis \`${zip}\` di /mnt/user-data/outputs/, berisi SELURUH folder kerja (kumulatif) dengan folder itu di akar zip. Contoh: \`cd /home/claude && zip -r /mnt/user-data/outputs/${zip} kerja\`.`,
+      '- Setelah zip jadi, tampilkan HANYA zip itu (present_files). Jangan menulis zip lain. Zip harus di bawah 25 MB.',
+      '- Akhiri jawaban dengan satu blok kode berbahasa `state` (maksimal 8 baris): perubahan yang diterapkan, poin yang tidak bisa dipenuhi.',
+    ].join('\n');
+  }
+
+  function typedStageRules(t, zip, prevZip, last, brief, rev) {
+    if (rev && prevZip) return revisionStageRules(t, zip, prevZip, brief);
     if (t === 'doc' && isFormatBrief(brief)) {
       return [
         'ATURAN TAHAP (wajib, jenis Doc, mode format):',
@@ -749,7 +803,7 @@
       '',
       typedAuto(o.type, o.saver),
       '',
-      typedStageRules(o.type, step.zip, prevZip, index === plan.steps.length - 1, brief),
+      typedStageRules(o.type, step.zip, prevZip, index === plan.steps.length - 1, brief, !!step.revision),
       hint ? '\n' + hint : '',
     ].filter((x) => x !== '').join('\n');
   }
@@ -960,7 +1014,7 @@
   }
 
   const api = {
-    TYPES, typeInfo, needsPremium, isBaseType, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
+    TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
