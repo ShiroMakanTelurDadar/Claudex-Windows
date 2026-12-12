@@ -714,6 +714,34 @@
     await runJob(name);
   }
 
+  // Revisi: tambah satu tahap di ujung rencana proyek yang sudah SELESAI (Claudex S, Doc, vid). Tahap itu melampirkan zip hasil akhir sebelumnya,
+  // mengerjakan permintaan revisi, dan menghasilkan zip hasil akhir baru. Hasil akhir lama tetap ada sampai tahap revisi berhasil.
+  // Mengembalikan true kalau tahap revisi ditambahkan (dan proyek mulai berjalan).
+  async function addRevision(name, text) {
+    if (running) { notice('Proyek sedang berjalan', 'Revisi hanya bisa diminta setelah proyek selesai dan berhenti.'); return false; }
+    const job = await loadJob(name);
+    if (!job) { notice('Proyek tidak ditemukan', 'File job.json proyek ini tidak terbaca.'); return false; }
+    if (!RC.canRevise(job.type)) { notice('Revisi tidak tersedia', 'Revisi hanya ada di proyek Claudex S, Claudex Doc, dan Claudex vid.'); return false; }
+    if (premiumLocked(job.type)) { notice('Paket belum aktif', 'Jenis proyek ini belum ada di paketmu. Aktifkan kodenya di Control > Premium dulu.'); return false; }
+    if (job.status !== 'done' || !job.plan || !job.plan.steps.length) { notice('Proyek belum selesai', `Status proyek sekarang: ${statusText(job)}. Revisi diminta setelah proyek selesai.`); return false; }
+    const t = String(text || '').trim();
+    if (t.length < 5) { toast('Tulis dulu apa yang mau direvisi.'); return false; }
+    const prev = job.plan.steps[job.plan.steps.length - 1];
+    const outs = await fs.list(jp(name, 'Out'));
+    if (!outs.some((f) => f.path === prev.zip)) { notice('Hasil akhir tidak ditemukan', `File ${prev.zip} sudah tidak ada di Output file proyek ini, jadi tidak ada yang bisa direvisi. Buat proyek baru atau pulihkan file itu lebih dulu.`); return false; }
+    const rn = job.plan.steps.filter((x) => x.revision).length + 1;
+    const step = RC.revisionStep(job.type, job.plan.steps.length, t, rn);
+    job.plan.steps.push(step);
+    job.status = 'queued'; job.error = ''; job.waitUntil = 0; job.stageFails = {};
+    await saveJob(job);
+    await writeProgress(job);
+    await logEv(name, 'revision', { n: rn, tag: step.id, chars: t.length });
+    toast(`Revisi ${rn} ditambahkan. Memulai...`, 4000);
+    await refreshJobs();
+    await runJob(name);
+    return true;
+  }
+
   // ---------- Proyek: buat, hapus, ekspor ----------
   // type: 'default' | 's' | 'shiro' | 'doc' | '' (kosong = proyek umum gaya lama). Doc menyimpan pilihan template di job.form dan menyusun brief.md darinya.
   async function createProject(name, brief, pool, type) {
@@ -1183,7 +1211,7 @@
   }
 
   window.Relay = {
-    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, collectManual, transferForm, settingsForm, testTransfer,
+    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, collectManual, transferForm, settingsForm, testTransfer,
     // dipakai halaman estafet (chat.js)
     ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, exportProject, cleanStages, deleteProject, cancelRun, armWake,
     isRunning: (n) => !!(running && (!n || running.name === n)),
