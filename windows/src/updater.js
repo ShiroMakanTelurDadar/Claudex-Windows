@@ -14,6 +14,8 @@ function createUpdater({ getWindow, onReady, beforeInstall, icon }) {
   let ready = '';        // versi yang sudah terunduh
   let manual = false;    // pemeriksaan diminta lewat menu: hasilnya selalu dikabarkan
   let asking = false;
+  // Keadaan untuk bubble Pembaruan di menu Control (tanpa dialog): idle | checking | downloading | ready | none | error | off
+  const st = { phase: enabled ? 'idle' : 'off', latest: '', percent: 0, err: '', checkedAt: 0 };
 
   const visibleWin = () => { const w = getWindow(); return w && !w.isDestroyed() && w.isVisible() ? w : null; };
   const box = (opts) => { const w = visibleWin(); return w ? dialog.showMessageBox(w, opts) : dialog.showMessageBox(opts); };
@@ -54,19 +56,41 @@ function createUpdater({ getWindow, onReady, beforeInstall, icon }) {
     au = require('electron-updater').autoUpdater;
     au.autoDownload = true;
     au.autoInstallOnAppQuit = true;
-    au.on('update-available', (i) => { if (manual) info(`Mengunduh Claudex ${i.version}...`, 'Anda akan diberi tahu setelah siap dipasang.'); manual = false; });
-    au.on('update-not-available', () => { if (manual) info(`Claudex ${app.getVersion()} sudah versi terbaru.`); manual = false; });
+    au.on('checking-for-update', () => { if (st.phase !== 'ready') st.phase = 'checking'; });
+    au.on('update-available', (i) => { st.phase = 'downloading'; st.latest = i.version; st.percent = 0; st.checkedAt = Date.now(); if (manual) info(`Mengunduh Claudex ${i.version}...`, 'Anda akan diberi tahu setelah siap dipasang.'); manual = false; });
+    au.on('download-progress', (p) => { st.percent = Math.round((p && p.percent) || 0); });
+    au.on('update-not-available', () => { st.phase = 'none'; st.latest = app.getVersion(); st.checkedAt = Date.now(); if (manual) info(`Claudex ${app.getVersion()} sudah versi terbaru.`); manual = false; });
     au.on('error', (e) => {
       console.error('update:', e && e.message);
+      st.phase = 'error'; st.err = String((e && e.message) || e).slice(0, 300); st.checkedAt = Date.now();
       if (manual) info('Gagal memeriksa pembaruan.', String((e && e.message) || e).slice(0, 300));
       manual = false;
     });
-    au.on('update-downloaded', (i) => { ready = i.version; onReady(); announce(); });
+    au.on('update-downloaded', (i) => { ready = i.version; st.phase = 'ready'; st.latest = i.version; st.percent = 100; onReady(); announce(); });
     setTimeout(() => check(false), 10000);
     setInterval(() => check(false), EVERY_MS);
   }
 
-  return { start, check, readyVersion: () => ready };
+  // ---- Untuk bubble Pembaruan di Control (www/control.js lewat plugin Updater) ----
+  const snapshot = () => ({
+    enabled, current: app.getVersion(), phase: st.phase, latest: st.latest, percent: st.percent, err: st.err, checkedAt: st.checkedAt,
+    note: enabled ? '' : 'Pembaruan otomatis hanya ada di aplikasi hasil installer dari GitHub Release.',
+  });
+  // Cek tanpa dialog. Kembali setelah pengecekan selesai; unduhan (kalau ada versi baru) berjalan di latar belakang dan bisa dipantau lewat info().
+  async function checkQuiet() {
+    if (!enabled || !au) return snapshot();
+    if (ready || st.phase === 'checking' || st.phase === 'downloading') return snapshot();
+    st.err = '';
+    try { await au.checkForUpdates(); } catch (e) { st.phase = 'error'; st.err = String((e && e.message) || e).slice(0, 300); }
+    return snapshot();
+  }
+  function install() {
+    if (!ready || !au) throw new Error('Belum ada pembaruan yang siap dipasang.');
+    beforeInstall();
+    au.quitAndInstall(true, true);
+  }
+
+  return { start, check, readyVersion: () => ready, info: snapshot, checkQuiet, install };
 }
 
 module.exports = { createUpdater };
