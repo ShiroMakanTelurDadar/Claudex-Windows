@@ -77,6 +77,7 @@
       case 'no-account': return 'Tidak ada akun yang bisa dipakai. Cek login akun.';
       case 'chat-del': return `Chat lama dihapus${acc}.`;
       case 'chat-del-fail': return `Gagal menghapus chat lama${acc} (percobaan ${o.try}).`;
+      case 'revision': return `Revisi ${o.n} diminta. Langkah ${o.tag} ditambahkan.`;
       case 'split-start': return `Memecah tahap ${o.tag || ''} jadi tahap yang lebih kecil...`;
       case 'split-ok': return `Tahap berhasil dipecah. Rencana sekarang ${o.steps} langkah.`;
       case 'stage-fail': return `Langkah ${o.tag} gagal di ${shortName(o.account || '')} (tanpa zip).`;
@@ -203,6 +204,7 @@
   const setText = (e, t) => { if (e.textContent !== t) e.textContent = t; };
 
   let splitB = null;
+  let revB = null;   // tombol ✎ Revisi (panel samping, di antara Output file dan List akun)
   function renderHead() {
     if (!titleEl) return;
     syncJob();
@@ -215,6 +217,8 @@
     actBtn.classList.toggle('stop', run);
     moreBtn.disabled = !has;
     if (splitB) { const ok = !!(job && job.plan && job.status === 'failed' && !run); splitB.disabled = !ok; splitB.classList.toggle('on', ok); }
+    // Revisi: hanya proyek SELESAI jenis Claudex S / Doc / vid, dan hanya saat tidak berjalan
+    if (revB) { const ok = !!(job && job.plan && job.status === 'done' && !run && RC.canRevise(job.type)); revB.disabled = !ok; revB.classList.toggle('on', ok); revB.hidden = !(job && RC.canRevise(job.type)); }
     const locked = !!(job && job.plan);
     inputEl.disabled = locked;
     inputEl.placeholder = locked ? 'rencana sudah dibuat' : job && job.type === 'doc' ? 'catatan tambahan (opsional)' : job && job.type === 'shiro' ? 'kolom chat (deskripsi video)' : job && RC.isBaseType(job.type) ? 'kolom chat (permintaan)' : 'kolom chat (brief proyek)';
@@ -233,6 +237,34 @@
     if (!r || !job) return;
     if (running()) r.cancelRun(); else { await flushForm(); r.runJob(job.name); }
     setTimeout(refreshAll, 400);
+  }
+
+  // Revisi: kotak isian permintaan revisi. Kirim = tambah satu tahap revisi di ujung rencana, lalu proyek berjalan lagi dari zip hasil akhir.
+  function onRevise() {
+    const r = R();
+    if (!r || !job || !curName) { toast('Pilih proyek dulu.'); return; }
+    if (!RC.canRevise(job.type)) { toast('Revisi hanya ada di Claudex S, Claudex Doc, dan Claudex vid.', 5000); return; }
+    if (job.status !== 'done') { toast('Revisi bisa diminta setelah proyek selesai.', 5000); return; }
+    const name = curName;
+    const ta = el('textarea', { class: 'cinput revta', rows: '6', maxlength: String(RC.REVISION_MAX), placeholder: job.type === 'doc' ? 'Tulis revisinya, mis. ganti judul BAB II, tambah 2 referensi, ubah margin kiri jadi 4 cm' : job.type === 'shiro' ? 'Tulis revisinya, mis. ubah narasi scene 3, kamera lebih dekat, tambah subtitle' : 'Tulis revisinya, mis. file mana yang diubah dan bagaimana', 'aria-label': 'Isi revisi' });
+    const cnt = el('div', { class: 'hint2', text: `0/${RC.REVISION_MAX}` });
+    ta.addEventListener('input', () => { cnt.textContent = `${ta.value.length}/${RC.REVISION_MAX}`; });
+    const go = el('button', { type: 'button', class: 'btn sm rb', text: '➤ Kirim revisi' });
+    const m = r.modal(
+      el('b', { text: `Revisi: ${name}` }),
+      el('div', { class: 'hint2', text: 'Revisi dikerjakan dari hasil akhir yang sudah ada. Yang tidak kamu sebut tidak diubah.' }),
+      ta, cnt,
+      el('div', { class: 'rbtns' }, go, el('button', { type: 'button', class: 'btn-g rb', text: 'Batal', onclick: () => m.remove() })),
+    );
+    go.onclick = async () => {
+      const t = ta.value.trim();
+      if (t.length < 5) { toast('Tulis dulu apa yang mau direvisi.'); return; }
+      go.disabled = true;
+      m.remove();
+      try { await r.addRevision(name, t); } catch (e) { toast('Revisi gagal: ' + ((e && e.message) || e), 7000); }
+      setTimeout(refreshAll, 300);
+    };
+    setTimeout(() => { try { ta.focus(); } catch (_) {} }, 50);
   }
 
   function onMore() {
@@ -838,6 +870,7 @@
       (cbarEl = el('div', { class: 'cbar' }, inputEl, sendBtn)));
 
     splitB = el('button', { type: 'button', class: 'tbtn chbtn splitbeat', text: '✂ Pecah tahap', 'aria-label': 'Pecah tahap yang gagal', disabled: true, onclick: async () => { if (!curName) { toast('Pilih proyek dulu.'); return; } try { await R().splitStage(curName); } catch (e) { toast('Pecah tahap gagal: ' + ((e && e.message) || e), 7000); } setTimeout(refreshAll, 300); } });
+    revB = el('button', { type: 'button', class: 'tbtn chbtn revbtn', text: '✎ Revisi', 'aria-label': 'Revisi hasil proyek yang sudah selesai', disabled: true, hidden: true, onclick: () => { closeSide(); onRevise(); } });
     const sideBd = el('div', { class: 'cdbd', onclick: closeSide });
     const side = el('aside', { class: 'cside', 'aria-label': 'Panel' },
       el('div', { class: 'cdhead' }, el('b', { text: 'File dan akun' }), el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': 'Tutup panel', onclick: closeSide })),
@@ -846,6 +879,7 @@
         el('div', { class: 'cptitle' }, el('span', { text: 'Input file' }), el('button', { type: 'button', class: 'cfbtn add', text: '＋', 'aria-label': 'Tambah file input', onclick: () => { if (!curName) toast('Buat atau pilih proyek dulu.'); else fileIn.click(); } })),
         inEl),
       el('div', { class: 'cpanel' }, el('div', { class: 'cptitle' }, el('span', { text: 'Output file' })), outEl),
+      revB,
       el('div', { class: 'cpanel' }, el('div', { class: 'cptitle' }, el('span', { text: 'List akun' })), accEl),
       fileIn);
 
