@@ -1,0 +1,23 @@
+/* Mode Jawab: pemilih akun, izin, keburaman, dan penanda aktif */
+.ansmodal { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .55); }
+.ansbox { width: min(92vw, 360px); max-height: 80vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 16px; color: inherit;
+  border: 1.5px solid rgba(var(--sky-rgb, 125, 211, 252), .45); background: var(--bg, #0b1220); }
+.ansbox h3 { margin: 0; font-size: 16px; }
+.anshelp { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted, #94a3b8); }
+.anspick, .ansno { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 12px; font-size: 14px; text-align: left; color: inherit;
+  border: 1px solid var(--line, rgba(125, 211, 252, .3)); background: rgba(var(--sky-rgb, 125, 211, 252), .08); }
+.anspick b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.anssub { flex: none; font-size: 11.5px; color: var(--muted, #94a3b8); }
+.ansno { justify-content: center; background: transparent; }
+.ansbanner { position: fixed; left: 8px; right: 8px; bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 55; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 12px; font-size: 12.5px;
+  color: #fff; background: #0e7490; border: 1px solid #7dd3fc; }
+.ansrow { display: flex; align-items: center; gap: 8px; }
+.anstxt { flex: 1; min-width: 0; line-height: 1.4; }
+.ansoff { flex: none; height: 32px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; color: #fff; border: 1px solid rgba(255, 255, 255, .6); background: rgba(0, 0, 0, .25); }
+.ansperm { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.ansok { color: #4ade80; }
+.ansno2 { color: #fca5a5; }
+.ansfix { flex: none; min-height: 34px; padding: 0 12px; border-radius: 10px; font-size: 13px; color: inherit; border: 1px solid var(--line, rgba(125, 211, 252, .3)); background: rgba(var(--sky-rgb, 125, 211, 252), .14); }
+.ansalpha { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.ansrange { flex: 1; min-width: 0; accent-color: #7dd3fc; }
+.ansval { flex: none; min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }

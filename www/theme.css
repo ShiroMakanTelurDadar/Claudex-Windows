@@ -1,0 +1,227 @@
+/* ===== Tema =====
+   Semua warna biru/hitam di styles.css dan auth.css memakai variabel. Tiap tema cukup menimpa variabel di bawah.
+   Tema "default" (Petronas) memakai nilai bawaan di :root (styles.css). Toska, Lite, dan Oracle menimpanya. */
+
+/* ---- Pilihan tema di Control ---- */
+.cthemes { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 2px; }
+.ctheme {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; width: 68px; padding: 0;
+  background: none; border: 0; color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.ctheme i {
+  position: relative; display: block; width: 56px; height: 56px; border-radius: 12px;
+  border: 2px solid var(--line); background: var(--pal); transition: transform .15s, border-color .2s, box-shadow .2s;
+}
+.ctheme:active i { transform: scale(.94); }
+.ctheme.on i { border-color: var(--sky); box-shadow: 0 0 0 3px rgba(var(--sky-rgb), .22); }
+.ctheme.locked i { opacity: .55; filter: saturate(.6); }
+/* Tanda fitur Premium: gambar (assets/premium-badge.webp), menempel di sudut tombol fitur */
+.pbadge { position: absolute; top: -10px; right: 6px; width: 40px; height: auto; pointer-events: none; z-index: 2; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .65)); }
+.pbadge.sm { top: -8px; right: -3px; width: 30px; }
+.ctheme { position: relative; }
+.ctheme .ctpro { font-size: 9px; font-weight: 800; letter-spacing: .08em; color: var(--sky-lt); opacity: .9; margin-top: -3px; }
+.ctheme.on i::after {
+  content: "✓"; position: absolute; right: 3px; bottom: 1px; font-size: 13px; font-weight: 900; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .9);
+}
+
+/* ---- Tema Toska: hitam-toska. Tanpa wallpaper di beranda dan riwayat; hanya gambar halaman login yang dipakai (dan bisa diganti) ---- */
+html[data-theme="toska"] {
+  --bg: #03080a;
+  --bg-top: #03080a;
+  --bg-end: #03080a;
+  --panel-a: #0a1a1c;
+  --panel-b: #050e10;
+  --ink-rgb: 4, 11, 12;
+  --text: #e6fffb;
+  --muted: #7fa39f;
+  --line: rgba(45, 212, 191, .18);
+  --sky: #2dd4bf;
+  --sky-lt: #99f6e4;
+  --sky-rgb: 45, 212, 191;
+  --cyan: #14b8a6;
+  --cyan-rgb: 20, 184, 166;
+  --blue: #0d9488;
+  --blue-rgb: 13, 148, 136;
+  --amber: #fbbf24;
+  --on-grad: #021412;
+  --grad: linear-gradient(135deg, #99f6e4 0%, #2dd4bf 48%, #0d9488 100%);
+  --acc-bg: linear-gradient(135deg, rgba(5, 14, 16, .94) 0%, rgba(8, 32, 33, .9) 60%, rgba(13, 75, 72, .78) 100%);
+  --a-black: #050e10;
+  --a-grad-alt: #050e10;
+}
+/* Beranda dan riwayat: latar hitam polos, tanpa gambar. Gambar halaman login (.auth-bg / .auth-media) tetap tampil. */
+html[data-theme="toska"] .bg::before,
+html[data-theme="toska"] .bg .homeimg,
+html[data-theme="toska"] .himg { display: none !important; }
+html[data-theme="toska"] .bg { background: radial-gradient(520px 340px at 12% -6%, rgba(var(--cyan-rgb), .16), transparent 65%), var(--bg); }
+html[data-theme="toska"] .acc { border-color: rgba(45, 212, 191, .34); }
+html[data-theme="toska"] .acc.waiting { border-color: rgba(251, 191, 36, .55); }
+html[data-theme="toska"] .cswitch input:checked + i { background: #14b8a6; }
+html[data-theme="toska"] .cropzoom,
+html[data-theme="toska"] .achk input { accent-color: #14b8a6; }
+html[data-theme="toska"] .tbtn.primary { box-shadow: 0 8px 20px -10px rgba(20, 184, 166, .8); }
+html[data-theme="toska"] .btn { box-shadow: 0 8px 22px -8px rgba(20, 184, 166, .6), inset 0 1px 0 rgba(255, 255, 255, .35); }
+html[data-theme="toska"] .sumbar { background: rgba(4, 11, 12, .7); border-color: rgba(45, 212, 191, .3); }
+
+/* ---- Tema Oracle: merah, kuning, hitam ---- */
+html[data-theme="oracle"] {
+  --bg: #060202;
+  --bg-top: #1c0707;
+  --bg-end: #020101;
+  --panel-a: #1b0a08;
+  --panel-b: #0a0504;
+  --ink-rgb: 10, 5, 4;
+  --text: #fff3e6;
+  --muted: #b39d8e;
+  --line: rgba(251, 191, 36, .2);
+  --sky: #fbbf24;
+  --sky-lt: #fde68a;
+  --sky-rgb: 251, 191, 36;
+  --cyan: #ef4444;
+  --cyan-rgb: 239, 68, 68;
+  --blue: #dc2626;
+  --blue-rgb: 220, 38, 38;
+  --amber: #fde047;
+  --on-grad: #180503;
+  --grad: linear-gradient(135deg, #dc2626 0%, #f97316 52%, #fbbf24 100%);
+  /* bubble akun: hitam > merah > kuning */
+  /* semi transparan + saturasi diturunkan supaya gambar di belakang bubble kelihatan */
+  --acc-bg: linear-gradient(135deg, rgba(9, 4, 3, .50) 0%, rgba(31, 6, 5, .36) 28%, rgba(150, 24, 16, .30) 64%, rgba(214, 140, 14, .26) 100%);
+  --a-black: #0a0504;
+  --a-grad-alt: #0a0504;
+}
+html[data-theme="oracle"] .tbtn.primary,
+html[data-theme="oracle"] .tbtn.primary:active { background: var(--grad); }
+html[data-theme="oracle"] .tbtn.primary { box-shadow: 0 8px 20px -10px rgba(239, 68, 68, .8); }
+html[data-theme="oracle"] .btn { box-shadow: 0 8px 22px -8px rgba(239, 68, 68, .6), inset 0 1px 0 rgba(255, 255, 255, .4); }
+html[data-theme="oracle"] .cswitch input:checked + i { background: #f59e0b; }
+html[data-theme="oracle"] .cropzoom,
+html[data-theme="oracle"] .achk input { accent-color: #ef4444; }
+html[data-theme="oracle"] .acc {
+  border-color: rgba(251, 191, 36, .42);
+}
+html[data-theme="oracle"] .acc.waiting { border-color: rgba(253, 224, 71, .6); }
+
+/* Tombol Oracle: dominan hitam, aksen merah lalu kuning, tulisan kuning terang */
+html[data-theme="oracle"] .btn,
+html[data-theme="oracle"] .go,
+html[data-theme="oracle"] .tbtn.primary,
+html[data-theme="oracle"] .tbtn.primary:active {
+  background: linear-gradient(135deg, #0a0403 0%, #1a0706 22%, #b91c1c 58%, #fbbf24 100%);
+  color: #fff7d6; border: 1px solid rgba(251, 191, 36, .85);
+  box-shadow: 0 8px 22px -8px rgba(251, 191, 36, .6), inset 0 1px 0 rgba(253, 224, 71, .45);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .85);
+}
+html[data-theme="oracle"] .go:disabled { border-color: rgba(251, 191, 36, .25); }
+html[data-theme="oracle"] .acc.ready .go::after { background: linear-gradient(110deg, transparent 30%, rgba(253, 224, 71, .45) 50%, transparent 70%); }
+html[data-theme="oracle"] .link,
+html[data-theme="oracle"] .chev,
+html[data-theme="oracle"] .menubtn,
+html[data-theme="oracle"] .tbtn:not(.primary),
+html[data-theme="oracle"] .btn-g,
+html[data-theme="oracle"] .connect {
+  background: linear-gradient(135deg, rgba(10, 4, 3, .78) 0%, rgba(120, 20, 14, .6) 60%, rgba(217, 150, 14, .55) 100%); border: 1px solid rgba(251, 191, 36, .7); color: #fde68a;
+}
+html[data-theme="oracle"] .link:active,
+html[data-theme="oracle"] .chev:active { background: rgba(185, 28, 28, .55); }
+html[data-theme="oracle"] .btn-d {
+  background: rgba(8, 3, 2, .88); color: #f87171; border: 1px solid rgba(239, 68, 68, .75);
+}
+html[data-theme="oracle"] .sumbar { background: rgba(8, 3, 2, .45); border-color: rgba(251, 191, 36, .4); }
+html[data-theme="oracle"] .tbtn.ok { color: #86efac; }
+
+/* ---- Tema Petronas (default) ---- */
+/* gambar bawaan slide riwayat: helm ada di sisi kiri gambar, geser tampilan ke kiri supaya pembalap kelihatan */
+html[data-theme="default"] .himg.isdefault img { object-position: 6% center; }
+/* bubble akun semi transparan seperti tema Oracle: gambar di belakang kelihatan jelas */
+html[data-theme="default"] {
+  --acc-bg: linear-gradient(135deg, rgba(4, 7, 12, .50) 0%, rgba(7, 21, 36, .36) 28%, rgba(14, 90, 130, .26) 64%, rgba(125, 211, 252, .20) 100%);
+}
+
+/* ---- Tema Lite: warna polos, tanpa gambar / wallpaper / gradasi / animasi berulang ---- */
+html[data-theme="lite"] {
+  --bg: #0f1216;
+  --bg-top: #0f1216;
+  --bg-end: #0f1216;
+  --panel-a: #171b21;
+  --panel-b: #171b21;
+  --ink-rgb: 15, 18, 22;
+  --text: #e8ecf1;
+  --muted: #8d97a6;
+  --line: rgba(255, 255, 255, .10);
+  --sky: #7aa2ff;
+  --sky-lt: #a9c1ff;
+  --sky-rgb: 122, 162, 255;
+  --cyan: #5b8def;
+  --cyan-rgb: 91, 141, 239;
+  --blue: #5b8def;
+  --blue-rgb: 91, 141, 239;
+  --amber: #e0b341;
+  --on-grad: #0b0f14;
+  --grad: #5b8def;                 /* satu warna polos, bukan gradasi */
+  --acc-bg: #171b21;
+  --a-black: #171b21;
+  --a-grad-alt: #171b21;
+}
+
+/* Tidak ada gambar di mana pun */
+html[data-theme="lite"] .bg::before,
+html[data-theme="lite"] .bg .homeimg,
+html[data-theme="lite"] .himg,
+html[data-theme="lite"] .auth-bg,
+html[data-theme="lite"] .auth-media,
+html[data-theme="lite"] .auth-logo { display: none !important; }
+html[data-theme="lite"] .bg { background: var(--bg); }
+html[data-theme="lite"] .auth { background: var(--bg); }
+html[data-theme="lite"] .auth-card { background: #151a20; box-shadow: none; border: 1px solid var(--line); }
+html[data-theme="lite"] .auth-fade { background: none; }
+html[data-theme="lite"] .auth-welcome { text-shadow: none; }
+
+/* Judul polos, tanpa kilau */
+html[data-theme="lite"] h1 { background: none; -webkit-text-fill-color: currentColor; color: var(--text); animation: none; }
+
+/* Animasi yang berulang terus dimatikan (animasi masuk / keluar kartu tetap, dipakai logika aplikasi) */
+html[data-theme="lite"] .acc.ready,
+html[data-theme="lite"] .acc.resume,
+html[data-theme="lite"] .acc.checking,
+html[data-theme="lite"] .acc.checking::after,
+html[data-theme="lite"] .acc.ready .go::after,
+html[data-theme="lite"] .acc.resume .go::after,
+html[data-theme="lite"] .acc.checking .link,
+html[data-theme="lite"] .firstguide .fg-arrow { animation: none; }
+html[data-theme="lite"] .acc.ready .go::after,
+html[data-theme="lite"] .acc.resume .go::after,
+html[data-theme="lite"] .acc.checking::after { display: none; }
+html[data-theme="lite"] * { text-shadow: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+
+/* Banner akun: kotak polos, warna tepi menunjukkan status */
+html[data-theme="lite"] .acc { background: #171b21; border: 1px solid #2a313b; box-shadow: none; }
+html[data-theme="lite"] .acc.waiting { background: #1e1b13; border-color: #8a6d1f; }
+html[data-theme="lite"] .acc.ready { background: #131e2e; border-color: #3f6fd1; box-shadow: none; }
+html[data-theme="lite"] .acc.resume { background: #12211a; border-color: #2f9a5a; box-shadow: none; }
+html[data-theme="lite"] .acc.busy { background: #12211a; border-color: #2f9a5a; }
+html[data-theme="lite"] .acc.checking { background: #131e2e; border-color: #5b8def; box-shadow: none; }
+html[data-theme="lite"] .col + .col { border-image: none; border-left: 1px solid #262d37; }
+html[data-theme="lite"] .r2 { border-top-color: #262d37; }
+html[data-theme="lite"] .sumbar { background: #171b21; border-color: #2a313b; }
+html[data-theme="lite"] .sumbar i { background: #2a313b; }
+
+/* Tombol: warna polos */
+html[data-theme="lite"] .btn,
+html[data-theme="lite"] .go,
+html[data-theme="lite"] .tbtn.primary,
+html[data-theme="lite"] .tbtn.primary:active { background: #5b8def; color: #0b0f14; border: 0; box-shadow: none; }
+html[data-theme="lite"] .acc.resume .go { background: #3fb871; color: #06150d; box-shadow: none; }
+html[data-theme="lite"] .go:disabled { background: #2a313b; color: #8d97a6; opacity: 1; filter: none; }
+html[data-theme="lite"] .link,
+html[data-theme="lite"] .chev,
+html[data-theme="lite"] .menubtn,
+html[data-theme="lite"] .tbtn:not(.primary),
+html[data-theme="lite"] .btn-g,
+html[data-theme="lite"] .connect { background: #1f252d; border: 1px solid #323a46; color: var(--text); box-shadow: none; }
+html[data-theme="lite"] .btn-d { background: #1f252d; color: #f08585; border: 1px solid #5a2f33; }
+html[data-theme="lite"] .cswitch input:checked + i { background: #5b8def; }
+
+/* Panel samping (riwayat, control) dan toast: polos */
+html[data-theme="lite"] .hdrawer { background: #14181d; box-shadow: none; border-right: 1px solid #2a313b; }
+html[data-theme="lite"] #toast { background: #1f252d; border-color: #323a46; box-shadow: none; }
