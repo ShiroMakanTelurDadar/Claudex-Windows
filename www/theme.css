@@ -225,3 +225,32 @@ html[data-theme="lite"] .cswitch input:checked + i { background: #5b8def; }
 /* Panel samping (riwayat, control) dan toast: polos */
 html[data-theme="lite"] .hdrawer { background: #14181d; box-shadow: none; border-right: 1px solid #2a313b; }
 html[data-theme="lite"] #toast { background: #1f252d; border-color: #323a46; box-shadow: none; }
+
+/* ---- Seret-lepas file (chat.js): bingkai putus-putus mengikuti warna tema ---- */
+.dropzone {
+  position: fixed; inset: 8px; z-index: 65; display: none; align-items: flex-end; justify-content: center; padding: 0 16px 28px;
+  pointer-events: none; border: 2px dashed var(--sky); border-radius: 18px; background: rgba(var(--sky-rgb), .08);
+}
+.dropzone.show { display: flex; }
+.dropzone b {
+  max-width: 100%; padding: 10px 16px; border-radius: 12px; font-size: 13px; text-align: center; overflow-wrap: anywhere;
+  color: var(--on-grad); background: var(--grad);
+}
+.dropzone.no { border-color: var(--muted); background: rgba(var(--ink-rgb), .35); }
+.dropzone.no b { color: var(--text); background: var(--panel-a); border: 1px solid var(--line); }
+.pcard.dropon { border-color: var(--sky); box-shadow: 0 0 0 3px rgba(var(--sky-rgb), .3); }
+
+/* ---- Bilah gulir desktop (Windows): pil tipis berwarna tema. HP tetap memakai bilah bawaan.
+   Jangan memasang scrollbar-width / scrollbar-color di sini: Chromium lalu mengabaikan ::-webkit-scrollbar. ---- */
+@media (hover: hover) and (pointer: fine) {
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  html .rtypes { scrollbar-width: auto; }   /* relay.css memberi "thin" untuk HP */
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; }
+  ::-webkit-scrollbar-thumb {
+    min-height: 36px; border: 3px solid transparent; border-radius: 99px;
+    background: rgba(var(--sky-rgb), .34) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { border-width: 2px; background-color: rgba(var(--sky-rgb), .62); }
+  ::-webkit-scrollbar-thumb:active { border-width: 2px; background-color: var(--sky); }
+}
