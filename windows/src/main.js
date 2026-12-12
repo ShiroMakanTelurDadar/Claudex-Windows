@@ -714,7 +714,9 @@ ipcMain.handle('plug', async (_e, plugin, method, args) => {
 // ====================================================================================================================
 function createMain() {
   mainWin = new BrowserWindow({
-    width: 520, height: 900, minWidth: 380, minHeight: 600, backgroundColor: '#14161a', title: 'Claudex',
+    // Bentuk aplikasi seperti HP (potret): tidak bisa di-maximize, tidak bisa layar penuh, lebar dibatasi
+    width: 480, height: 860, minWidth: 360, maxWidth: 560, minHeight: 560, maxHeight: 1200,
+    maximizable: false, fullscreenable: false, backgroundColor: '#14161a', title: 'Claudex',
     icon: ICON, autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload-main.js'),
@@ -724,6 +726,10 @@ function createMain() {
     },
   });
   mainWin.removeMenu();
+  // Cadangan: kalau Windows tetap memaksa (Win+Up, F11, seret ke tepi layar), kembalikan ke ukuran biasa
+  mainWin.on('maximize', () => mainWin.unmaximize());
+  mainWin.on('enter-full-screen', () => mainWin.setFullScreen(false));
+  mainWin.webContents.on('before-input-event', (e, input) => { if (input.type === 'keyDown' && input.key === 'F11') e.preventDefault(); });
   mainWin.loadFile(path.join(WWW, 'index.html'));
   mainWin.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   mainWin.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
