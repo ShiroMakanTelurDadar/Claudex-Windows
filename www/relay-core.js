@@ -1013,7 +1013,72 @@
     return { data: out, kept: fin.map((x) => x.name.split('/').pop()), dropped: ents.filter((x) => fin.indexOf(x) < 0).map((x) => x.name) };
   }
 
+  // ---------- Akun ganda ----------
+  // Identitas akun = nama (huruf kecil, spasi dirapikan) dan email login. Gmail: titik dan "+tag" diabaikan, googlemail.com = gmail.com.
+  function normIdent(v) {
+    let t = String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!t) return '';
+    const at = t.lastIndexOf('@');
+    if (at > 0) {
+      let loc = t.slice(0, at), dom = t.slice(at + 1);
+      if (dom === 'googlemail.com') dom = 'gmail.com';
+      if (dom === 'gmail.com') loc = loc.split('+')[0].replace(/\./g, '');
+      t = loc + '@' + dom;
+    }
+    return t;
+  }
+  function acctKeys(a) {
+    const out = [];
+    if (!a) return out;
+    for (const v of [a.name, a.email]) { const k = normIdent(v); if (k && out.indexOf(k) < 0) out.push(k); }
+    return out;
+  }
+  // Akun lain (bukan ignoreId) yang berbagi identitas dengan calon; null kalau tidak ada.
+  function findDupAccount(list, cand, ignoreId) {
+    const ks = acctKeys(cand);
+    if (!ks.length) return null;
+    for (const x of list || []) {
+      if (!x || (ignoreId != null && x.id === ignoreId)) continue;
+      const xs = acctKeys(x);
+      if (ks.some((k) => xs.indexOf(k) >= 0)) return x;
+    }
+    return null;
+  }
+  const acctScore = (a) => (a.projects || []).length + (a.notes || []).length + (a.chatUrl ? 2 : 0) + (a.email ? 1 : 0) + (a.check ? 1 : 0);
+  // Gabungkan akun ganda (berbagi nama atau email, termasuk berantai). Yang paling lengkap dipertahankan (id-nya tetap), isi yang kosong diambil dari duplikat.
+  function dedupeAccounts(list) {
+    const arr = (list || []).filter((a) => a && typeof a === 'object');
+    const parent = arr.map((_, i) => i);
+    const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    const seen = new Map();
+    arr.forEach((a, i) => {
+      for (const k of acctKeys(a)) {
+        if (seen.has(k)) parent[find(i)] = find(seen.get(k)); else seen.set(k, i);
+      }
+    });
+    const groups = new Map();
+    arr.forEach((a, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(a); });
+    const kept = [], removed = [];
+    for (const g of groups.values()) {
+      let keep = g[0];
+      for (const x of g) if (acctScore(x) > acctScore(keep)) keep = x;
+      for (const x of g) {
+        if (x === keep) continue;
+        for (const f of ['email', 'chatUrl']) if (!keep[f] && x[f]) keep[f] = x[f];
+        const seenP = new Set((keep.projects || []).map((p) => JSON.stringify(p)));
+        for (const p of x.projects || []) { const j = JSON.stringify(p); if (!seenP.has(j)) { seenP.add(j); (keep.projects = keep.projects || []).push(p); } }
+        const seenN = new Set((keep.notes || []).map((p) => JSON.stringify(p)));
+        for (const p of x.notes || []) { const j = JSON.stringify(p); if (!seenN.has(j)) { seenN.add(j); (keep.notes = keep.notes || []).push(p); } }
+        removed.push({ id: x.id, name: x.name, into: keep.id });
+      }
+      kept.push(keep);
+    }
+    kept.sort((a, b) => arr.indexOf(a) - arr.indexOf(b));
+    return { list: kept, removed };
+  }
+
   const api = {
+    normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
