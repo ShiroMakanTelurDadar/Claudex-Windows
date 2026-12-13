@@ -1904,6 +1904,35 @@ function swClose(root) {
   root.classList.remove('swopen');
   if (swOpenRoot === root) swOpenRoot = null;
 }
+let mouseSw = null;   // seretan mouse yang sedang berjalan
+document.addEventListener('mousemove', (e) => {
+  const m = mouseSw;
+  if (!m) return;
+  const dx = e.clientX - m.x, dy = e.clientY - m.y;
+  if (!m.locked) {
+    if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (m.base === 0 && dx > 0) { mouseSw = null; return; }   // belum terbuka: hanya ke kiri
+    m.locked = true;
+    m.root.classList.remove('swsnap');
+  }
+  m.sw = Math.min(SW_OPEN + 28, Math.max(0, m.base - dx));
+  swSet(m.root, m.sw);
+  const sel = window.getSelection && window.getSelection();
+  if (sel && sel.removeAllRanges) sel.removeAllRanges();      // jangan ikut menyorot teks saat menyeret
+  e.preventDefault();
+});
+document.addEventListener('mouseup', () => {
+  const m = mouseSw;
+  mouseSw = null;
+  if (!m || !m.locked) return;
+  const root = m.root;
+  const open = m.sw > SW_OPEN / 2;
+  swSet(root, open ? SW_OPEN : 0, true);
+  root.classList.toggle('swopen', open);
+  swOpenRoot = open ? root : (swOpenRoot === root ? null : swOpenRoot);
+  root._swDragged = true;                                      // klik yang menyusul lepas mouse dibuang...
+  setTimeout(() => { root._swDragged = false; }, 0);           // ...dan penanda dibersihkan kalau klik itu tidak datang
+});
 function attachSwipeDelete(root) {
   let st = null;
   root.addEventListener('touchstart', (e) => {
@@ -1938,13 +1967,22 @@ function attachSwipeDelete(root) {
   };
   root.addEventListener('touchend', end, { passive: true });
   root.addEventListener('touchcancel', end, { passive: true });
+  // Mouse (Windows/desktop): tahan tombol kiri mouse di banner lalu seret ke kiri. Gerakannya dipantau di document (satu kali, di bawah).
+  root.addEventListener('mousedown', (e) => {
+    mouseSw = null;
+    if (e.button !== 0 || e.target.closest('input, textarea, select, .swdel')) return;
+    if (swOpenRoot && swOpenRoot !== root) swClose(swOpenRoot);
+    mouseSw = { root, x: e.clientX, y: e.clientY, base: root.classList.contains('swopen') ? SW_OPEN : 0, locked: false, sw: 0 };
+  });
   // Saat terbuka, ketukan di banner hanya menutupnya (tidak menjalankan tombol di dalamnya)
   root.addEventListener('click', (e) => {
+    if (root._swDragged) { root._swDragged = false; e.stopPropagation(); e.preventDefault(); return; }   // lepas mouse setelah menyeret: bukan klik
     if (root.classList.contains('swopen') && !e.target.closest('.swdel')) { e.stopPropagation(); e.preventDefault(); swClose(root); }
   }, true);
 }
 // Ketuk di luar banner yang terbuka = tutup
 document.addEventListener('touchstart', (e) => { if (swOpenRoot && !swOpenRoot.contains(e.target)) swClose(swOpenRoot); }, { passive: true, capture: true });
+document.addEventListener('mousedown', (e) => { if (swOpenRoot && !swOpenRoot.contains(e.target)) swClose(swOpenRoot); }, true);
 
 function buildCard(a, index) {
   const r = {};
