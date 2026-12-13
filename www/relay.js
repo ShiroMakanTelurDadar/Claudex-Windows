@@ -24,7 +24,7 @@
 
   const STATUS_LABEL = {
     queued: 'Antre', running: 'Berjalan', waiting_limit: 'Menunggu limit', waiting_login: 'Perlu login',
-    waiting_cond: 'Menunggu Wi-Fi/charging', waiting_manual: 'Perlu bantuan manual',
+    waiting_cond: 'Menunggu Wi-Fi/charging', waiting_manual: 'Perlu bantuan manual', waiting_assets: 'Menunggu aset',
     done: 'Selesai', failed: 'Gagal', cancelled: 'Dibatalkan',
   };
 
@@ -189,7 +189,7 @@
       let brief = await fs.read(jp(job.name, 'In/brief.md')) || '';
       const zs = await inZips(job.name, job.type);
       if (zs.length) brief += `\n\n[Lampiran dari pemilik proyek: ${zs.map((f) => f.path).join(', ')}. Buka lampiran itu dan pelajari isinya sebelum membuat rencana.]`;
-      return RC.buildPlanPrompt(brief, await readInFiles(job.name, job.type), { maxSteps: maxStagesFor(job), hint: hintFor(job), type: job.type, saver: !limitsOf(job) });
+      return RC.buildPlanPrompt(brief, await readInFiles(job.name, job.type), { maxSteps: maxStagesFor(job), hint: hintFor(job), type: job.type, saver: !limitsOf(job), gate: job.type === 'shiro' && isWin() });
     }
     if (cur.kind === 'split') return RC.buildSplitPrompt(job.plan, cur.index, job.split && job.split.why, Math.max(2, Math.min(5, maxStagesFor(job) - job.plan.steps.length + 1)));
     return stepPromptText(job, cur.step, cur.index, RC.buildProgress(job.name, job.plan, job.steps), await readInFiles(job.name, job.type), await fs.read(jp(job.name, 'In/brief.md')) || '');
@@ -223,6 +223,9 @@
       meteredMb: st.relayMeteredMb != null ? Number(st.relayMeteredMb) || 0 : 5,
     };
   }
+  const isWin = () => !!(window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'electron');
+  // Tahap jeda sudah jadi tetapi form aset belum dikirim / dilewati
+  const gateWaiting = (job) => !!(job.assetGate && !job.gateDone && job.plan && job.plan.steps.some((s) => s.gate && (job.steps[s.id] || {}).status === 'done'));
   const writeProgress = (job) => fs.write(jp(job.name, 'State/progress.md'), RC.buildProgress(job.name, job.plan, job.steps));
 
   function curStep(job) {
@@ -271,6 +274,7 @@
     { const j0 = await loadJob(name); if (j0 && !j0.plan && j0.type === 'doc' && j0.form && j0.form.mode === 'format' && !(await inZips(name, 'doc')).length) { toast('Lampirkan file .docx yang mau disesuaikan formatnya lewat Input file dulu.', 6000); return; } }
     { const j0 = await loadJob(name); if (j0 && !j0.plan) { const b0 = await fs.read(jp(name, 'In/brief.md')); if (!b0 || b0.trim().length < 20) { toast('Tulis brief proyek di kolom chat dulu (minimal 20 karakter).', 6000); return; } } }
     if (typeof checking !== 'undefined' && (checking || (typeof resumeBusy !== 'undefined' && resumeBusy))) { toast('Tunggu pengecekan akun selesai dulu.'); return; }
+    { const j0 = await loadJob(name); if (j0 && j0.status === 'waiting_assets' && gateWaiting(j0)) { toast('Isi form Asset Video lalu ketuk ➤, atau ketuk "Lanjut tanpa aset".', 6000); return; } }
     const run = { name, cancel: false };
     running = run;
     checking = true;   // cegah cek otomatis memakai sesi tersembunyi selama job (satu sesi GeckoView hidup sekali)
@@ -307,6 +311,12 @@
     renderList();
 
     while (!run.cancel) {
+      if (gateWaiting(job)) {
+        job.status = 'waiting_assets'; job.error = ''; await saveJob(job);
+        await logEv(name, 'wait-assets');
+        await notifyNow(`Proyek "${name}" menunggu aset`, 'Naskah dan narasi sudah jadi. Isi form Asset Video, lalu kirim.', name);
+        return;
+      }
       let cur = curStep(job);
       if (!cur) {
         job.status = 'done'; await saveJob(job);
@@ -539,6 +549,7 @@
     if (cur.kind === 'plan') {
       const r = RC.parsePlan(text, maxStagesFor(job));
       if (r.ok) {
+        if (job.type === 'shiro' && isWin()) { job.assetGate = true; job.gateDone = false; r.plan.steps = RC.addGateStep(r.plan.steps); }
         job.plan = r.plan; job.steps = {};
         for (const s of r.plan.steps) job.steps[s.id] = { status: 'pending', got: [] };
         await fs.write(jp(name, 'State/plan.json'), JSON.stringify(r.plan, null, 1));
@@ -750,6 +761,56 @@
   // Pasang aset (Claudex vid): tahap tambahan di ujung rencana proyek SELESAI. File aset di Aset/ dipindah ke Aset/<id tahap>/ (supaya tidak ikut terkirim dua kali),
   // lalu dilampirkan bersama zip hasil akhir dan proyek langsung berjalan. Mengembalikan true kalau tahap ditambahkan dan proyek mulai.
   const ASSET_MAX_FILES = 18;           // batas lampiran claude.ai 20 file, satu untuk zip hasil akhir dan satu cadangan
+  // Pindahkan aset ke Aset/<tag>/asli (tetap di komputer) dan siapkan yang dikirim: versi ringan / ringkasan kalau ada.
+  async function stashAssets(job, files, tag) {
+    const name = job.name;
+    const light = (await fs.list(jp(name, 'AsetRingan'))).map((f) => f.path);
+    const send = [];
+    for (const f of files) {
+      const own = `Aset/${tag}/asli/${f}`;
+      await g().projMove({ from: jp(name, 'Aset/' + f), to: jp(name, own) });
+      const alt = light.find((p) => p === f || p === f + '.info.txt');
+      let out = own;
+      if (alt) { out = `Aset/${tag}/kirim/${alt}`; await g().projMove({ from: jp(name, 'AsetRingan/' + alt), to: jp(name, out) }); }
+      send.push(out);
+      job.assets = (job.assets || []).filter((p) => p.split('/').pop().toLowerCase() !== f.toLowerCase()).concat(own);
+    }
+    return send;
+  }
+
+  // Form aset saat jeda: skip = lanjut tanpa aset
+  async function addGateAssets(name, o) {
+    o = o || {};
+    if (running) { notice('Proyek sedang berjalan', 'Tunggu proyek lain selesai dulu.'); return false; }
+    const job = await loadJob(name);
+    if (!job || job.status !== 'waiting_assets' || !gateWaiting(job)) { notice('Tidak sedang jeda', 'Proyek ini tidak menunggu aset.'); return false; }
+    if (premiumLocked(job.type)) { notice('Paket belum aktif', 'Jenis proyek ini belum ada di paketmu. Aktifkan kodenya di Control > Premium dulu.'); return false; }
+    if (!o.skip) {
+      const have = (await fs.list(jp(name, 'Aset'))).map((f) => f.path).filter((p) => p.indexOf('/') < 0);
+      const files = (o.files || []).filter((f) => have.indexOf(f) >= 0);
+      if (!files.length) { toast('Belum ada file aset. Tambahkan file dulu.'); return false; }
+      if (files.length > ASSET_MAX_FILES) { toast(`Maksimal ${ASSET_MAX_FILES} file per kiriman.`, 6000); return false; }
+      const send = await stashAssets(job, files, 'awal');
+      const at = job.plan.steps.findIndex((s) => s.gate) + 1;
+      const step = Object.assign(RC.installStep(send.map((p) => p.split('/').pop()), o.missing, o.note), { assetPaths: send });
+      const steps = job.plan.steps.slice(0, at).concat(step, job.plan.steps.slice(at));
+      // Tahap terakhir juga butuh narasi dan subtitle (file kecil) untuk pemeriksaan sinkronisasi
+      const small = send.filter((p) => /\.(mp3|wav|m4a|ogg|srt|vtt)$/i.test(p));
+      if (small.length && steps.length - 1 > at) steps[steps.length - 1] = Object.assign({}, steps[steps.length - 1], { assetPaths: small });
+      const state = {};
+      const next = RC.renumber(steps);
+      steps.forEach((s, i) => { state[next[i].id] = (s.id && job.steps[s.id]) || { status: 'pending', got: [] }; });
+      job.plan.steps = next; job.steps = state;
+    }
+    job.gateDone = true; job.status = 'queued'; job.error = ''; job.stageFails = {}; job.tries = {}; job.tryWhy = {};
+    await saveJob(job);
+    await writeProgress(job);
+    await logEv(name, o.skip ? 'assets-skip' : 'assets', o.skip ? {} : { files: o.files.length, tag: (job.plan.steps[job.plan.steps.findIndex((s) => s.gate) + 1] || {}).id });
+    await refreshJobs();
+    await runJob(name);
+    return true;
+  }
+
   async function addAssetStep(name, o) {
     o = o || {};
     if (running) { notice('Proyek sedang berjalan', 'Aset bisa dikirim setelah proyek selesai dan berhenti.'); return false; }
@@ -768,9 +829,8 @@
     const idx = job.plan.steps.length;
     const n = job.plan.steps.filter((x) => x.assets).length + 1;
     const step = RC.assetStep(idx, files, o.missing, o.note, n);
-    const dir = `Aset/${step.id}`;
-    for (const f of files) await g().projMove({ from: jp(name, 'Aset/' + f), to: jp(name, `${dir}/${f}`) });
-    step.assetPaths = files.map((f) => `${dir}/${f}`);
+    step.assetPaths = await stashAssets(job, files, step.id);
+    if (step.assetPaths.some((p) => p.indexOf('/kirim/') >= 0)) step.instructions += '\nModel besar dilampirkan sebagai versi ringan (tekstur dikecilkan) atau *.info.txt (hanya daftar nama). Aplikasi menimpanya dengan file asli saat ekstrak; jangan masukkan ke zip.';
     step.instructions += '\nZip hasil harus di bawah 25 MB: kalau aset terlalu besar untuk dimasukkan, jangan dimasukkan ke zip; cukup dipakai untuk sinkronisasi dan dicatat di KEBUTUHAN_ASET.';
     job.plan.steps.push(step);
     job.status = 'queued'; job.error = ''; job.waitUntil = 0; job.stageFails = {};
@@ -845,7 +905,7 @@
       try { files = (await fs.list(jp(d, 'Out'))).filter((f) => /\.zip$/i.test(f.path)); } catch (_) { continue; }
       if (!files.length) continue;
       const j = await loadJob(d);
-      if (j && (j.status === 'running' || j.status === 'queued' || j.status === 'waiting_limit' || j.status === 'waiting_cond')) continue;   // masih akan dilanjutkan: jangan diusik
+      if (j && (j.status === 'running' || j.status === 'queued' || j.status === 'waiting_limit' || j.status === 'waiting_cond' || j.status === 'waiting_assets')) continue;   // masih akan dilanjutkan: jangan diusik
       const last = j && j.plan && j.plan.steps.length ? j.plan.steps[j.plan.steps.length - 1].zip : '';
       out.push({ name: d, files, final: files.find((f) => f.path === last) || null, size: files.reduce((a, f) => a + (f.size || 0), 0) });
     }
@@ -1271,7 +1331,7 @@
   }
 
   window.Relay = {
-    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, collectManual, transferForm, settingsForm, testTransfer,
+    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, addGateAssets, collectManual, transferForm, settingsForm, testTransfer,
     // dipakai halaman estafet (chat.js)
     ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, copyLogText, exportProject, cleanStages, deleteProject, cancelRun, armWake,
     isRunning: (n) => !!(running && (!n || running.name === n)),
