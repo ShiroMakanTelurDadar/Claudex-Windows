@@ -12,6 +12,7 @@ const os = require('os');
 const { pathToFileURL, fileURLToPath } = require('url');
 const { createUpdater } = require('./updater');
 const { extractZip } = require('./unzip');
+const { pasangAset } = require('./asetpasang');
 
 const APP_ID = 'com.claudex.app';
 const EXT_VERSION = '1.33';
@@ -688,7 +689,8 @@ const plugins = {
       fs.mkdirSync(parent, { recursive: true });
       const dest = uniquePath(parent, base);
       const r = extractZip(f, dest);
-      return { where: r.root, files: r.files, size: r.bytes, skipped: r.skipped.length, render: r.render };
+      const aset = pasangAset(r.root, (Array.isArray(a.assets) ? a.assets : []).map(projFile));
+      return { assets: aset.done.length, assetsMissed: aset.missed, where: r.root, files: r.files, size: r.bytes, skipped: r.skipped.length, render: r.render };
     },
     // Buka folder di Explorer. Hanya folder di bawah Download\Claudex.
     openFolder: async ({ where }) => {
