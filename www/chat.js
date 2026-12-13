@@ -40,6 +40,8 @@
   const name = (a) => (typeof shortName === 'function' ? shortName(a.name) : a.name);
   const accs = () => (typeof accounts !== 'undefined' ? accounts : []);
   const jp = (rest) => `${curName}/${rest}`;
+  // Form aset: proyek Claudex vid yang sudah selesai dan sedang tidak berjalan
+  const assetMode = () => !!(job && job.type === 'shiro' && job.plan && job.status === 'done' && !running());
   const running = () => !!(R() && R().isRunning && R().isRunning(curName));
   const hhmm = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
@@ -77,6 +79,7 @@
       case 'no-account': return 'Tidak ada akun yang bisa dipakai. Cek login akun.';
       case 'chat-del': return `Chat lama dihapus${acc}.`;
       case 'chat-del-fail': return `Gagal menghapus chat lama${acc} (percobaan ${o.try}).`;
+      case 'assets': return `${o.files} file aset dikirim. Langkah ${o.tag} ditambahkan.`;
       case 'revision': return `Revisi ${o.n} diminta. Langkah ${o.tag} ditambahkan.`;
       case 'split-start': return `Memecah tahap ${o.tag || ''} jadi tahap yang lebih kecil...`;
       case 'split-ok': return `Tahap berhasil dipecah. Rencana sekarang ${o.steps} langkah.`;
@@ -103,7 +106,7 @@
     const evs = [];
     for (const l of String(logTxt || '').split('\n')) { if (!l) continue; try { evs.push(JSON.parse(l)); } catch (_) {} }
     // Penanda perubahan: panjang log + status + jumlah balasan
-    const mark = `${curName}|${evs.length}|${job && job.status}|${job && job.seq}|${job && job.lastAccount}|${job && job.current}|${running() ? 1 : 0}|${job && job.type}|${job && job.plan ? 1 : 0}`;
+    const mark = `${curName}|${evs.length}|${job && job.status}|${job && job.seq}|${job && job.lastAccount}|${job && job.current}|${running() ? 1 : 0}|${job && job.type}|${job && job.plan ? job.plan.steps.length : 0}`;
     if (mark === timeline) return null;
     pendingMark = mark;   // baru dianggap tampil setelah berhasil digambar (kalau galat, dicoba lagi di detik berikutnya)
 
@@ -143,6 +146,13 @@
       // Proyek lama tanpa catatan "done": tetap tampilkan keterangan selesai
       const lastT = evs.length ? evs[evs.length - 1].t : Date.now();
       kids.push(el('div', { class: 'cpmsg sys fin', text: `${hhmm(lastT)}  ✓ Proyek selesai.` }));
+    }
+    // Claudex vid selesai: form Asset Video (daftar aset dari zip hasil akhir). Dikirim lewat tombol ➤, bukan ▶.
+    if (assetMode() && window.AssetForm) {
+      try {
+        const zip = job.plan.steps[job.plan.steps.length - 1].zip;
+        if ((await fs.list(jp('Out'))).some((f) => f.path === zip)) kids.push(window.AssetForm.node({ name: curName, zip }));
+      } catch (_) { /* tanpa form kalau zip tidak terbaca */ }
     }
     if (running() && !finished) {
       waitEl = el('div', { class: 'cpmsg ai wait', text: `Bekerja${job && job.lastAccount ? ' di ' + shortName(job.lastAccount) : ''}...` });
@@ -219,9 +229,10 @@
     if (splitB) { const ok = !!(job && job.plan && job.status === 'failed' && !run); splitB.disabled = !ok; splitB.classList.toggle('on', ok); }
     // Revisi: hanya proyek SELESAI jenis Claudex S / Doc / vid, dan hanya saat tidak berjalan
     if (revB) { const ok = !!(job && job.plan && job.status === 'done' && !run && RC.canRevise(job.type)); revB.disabled = !ok; revB.classList.toggle('on', ok); revB.hidden = !(job && RC.canRevise(job.type)); }
-    const locked = !!(job && job.plan);
+    const assets = assetMode();
+    const locked = !!(job && job.plan) && !assets;
     inputEl.disabled = locked;
-    inputEl.placeholder = locked ? 'rencana sudah dibuat' : job && job.type === 'doc' ? 'catatan tambahan (opsional)' : job && job.type === 'shiro' ? 'kolom chat (deskripsi video)' : job && RC.isBaseType(job.type) ? 'kolom chat (permintaan)' : 'kolom chat (brief proyek)';
+    inputEl.placeholder = assets ? 'catatan untuk aset (opsional), lalu ➤ untuk kirim' : locked ? 'rencana sudah dibuat' : job && job.type === 'doc' ? 'catatan tambahan (opsional)' : job && job.type === 'shiro' ? 'kolom chat (deskripsi video)' : job && RC.isBaseType(job.type) ? 'kolom chat (permintaan)' : 'kolom chat (brief proyek)';
     sendBtn.disabled = locked;
     // Jenis Doc memakai template, jadi kolom ketik dan tombol kirim (➤) disembunyikan
     { const hide = !!(job && job.type === 'doc'); if (cbarEl && (cbarEl.style.display === 'none') !== hide) cbarEl.style.display = hide ? 'none' : ''; }
@@ -277,6 +288,7 @@
       ),
       ...(curName ? [el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn-g rb', text: '📄 Log', onclick: () => { m.remove(); r.showLog(curName); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin log', onclick: () => { m.remove(); r.copyLogText(curName); } }),
         el('button', { type: 'button', class: 'btn-g rb', text: '🗑 Hapus', onclick: async () => { m.remove(); const n = curName; await r.deleteProject(n); const still = (r.getJobs() || []).some((j) => j.name === n); if (!still) closeChat(false); } }),
       )] : []),
       el('div', { class: 'rbtns' },
@@ -289,6 +301,13 @@
   // ---------- Kotak ketik: brief proyek ----------
   // Brief disimpan di In/brief.md. Teks berikutnya (sebelum rencana dibuat) ditambahkan di bawahnya.
   async function onSend() {
+    // Proyek vid selesai: ➤ = kirim aset dari form dan langsung jalankan proyek (isi kotak = catatan tambahan)
+    if (assetMode() && window.AssetForm) {
+      sendBtn.disabled = true;
+      try { if (await window.AssetForm.submit(curName, inputEl.value.trim())) { inputEl.value = ''; autosize(); } } finally { sendBtn.disabled = false; }
+      setTimeout(refreshAll, 400);
+      return;
+    }
     const t = inputEl.value.trim();
     if (!t) return;
     if (!rready()) { toast('Butuh APK versi terbaru (fitur estafet belum ada di APK ini).'); return; }
