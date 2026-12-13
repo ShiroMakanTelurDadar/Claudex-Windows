@@ -194,6 +194,37 @@ body:has(#modal, #auth, .rmodal, .rdrawer.open, .hdrawer.open, .rbackdrop.show, 
 .dtmode.on::before { content: "✓ "; }
 .dtbox[hidden] { display: none; }
 
+/* Form Asset Video proyek Claudex vid (assetform.js): muncul setelah proyek selesai */
+.avf { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 4px; border: 2px solid rgba(var(--sky-rgb), .75); background: rgba(var(--ink-rgb), .35); font-size: 13px; }
+.avbody { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.avh1 { font-size: 17px; font-weight: 800; letter-spacing: .08em; }
+.avh2 { margin: 4px 0 -2px 2px; font-size: 13px; font-weight: 800; letter-spacing: .06em; }
+.avbox { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 4px; border: 1.5px solid rgba(var(--sky-rgb), .7); background: rgba(var(--ink-rgb), .3); min-width: 0; }
+.avadd { display: flex; align-items: stretch; gap: 8px; }
+.avplus { flex: none; width: 36px; height: 36px; padding: 0; font-size: 26px; line-height: 1; font-weight: 800; color: var(--on-grad, #1a0a08); background: var(--grad, var(--sky)); border: 0; border-radius: 3px; }
+.avaddt { flex: 1; min-width: 0; padding: 0 10px; text-align: left; font-size: 12.5px; font-weight: 800; letter-spacing: .04em; color: inherit; border: 1.5px solid rgba(var(--sky-rgb), .8); background: rgba(var(--ink-rgb), .5); border-radius: 3px; }
+.avl { font-size: 11.5px; font-weight: 800; letter-spacing: .04em; color: var(--sky-lt, inherit); }
+.avneed { display: flex; flex-direction: column; gap: 3px; padding: 2px 0 2px 10px; border-left: 3px solid rgba(var(--sky-rgb), .8); }
+.avline { display: flex; gap: 6px; align-items: baseline; font-size: 11.5px; line-height: 1.45; font-weight: 700; letter-spacing: .02em; }
+.avline .avmark { flex: none; width: 12px; text-align: center; color: var(--muted); }
+.avline.ok { color: #6ee7b7; }
+.avline.ok .avmark { color: #6ee7b7; }
+.avtxt { min-width: 0; overflow-wrap: anywhere; }
+.avnone { font-size: 11px; color: var(--muted); font-style: italic; }
+.avfiles { display: flex; flex-direction: column; gap: 4px; }
+.avchip { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 8px; border-radius: 3px; border: 1px solid var(--line); background: rgba(var(--sky-rgb), .1); font-size: 11.5px; }
+.avcn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.avcs { flex: none; color: var(--muted); font-size: 10.5px; }
+.avnarr { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 800; letter-spacing: .03em; }
+.avnn { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.avdl { flex: none; padding: 6px 12px; font-size: 12px; font-weight: 800; letter-spacing: .05em; color: var(--on-grad, #1a0a08); background: var(--grad, var(--sky)); border: 0; border-radius: 3px; }
+.avlinks { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; font-weight: 700; line-height: 1.45; }
+.avlk { overflow-wrap: anywhere; }
+.avlk a { color: var(--sky-lt, inherit); text-decoration: underline; }
+.avwarn { font-size: 11px; line-height: 1.4; font-weight: 700; color: #fbbf24; }
+.avraw { margin: 0; max-height: 160px; overflow: auto; padding: 6px 8px; border-radius: 3px; font: 10.5px/1.4 monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); background: rgba(var(--ink-rgb), .7); border: 1px solid var(--line); }
+.avfoot { font-size: 11px; line-height: 1.4; font-weight: 700; color: var(--muted); }
+
 /* ===== Tampilan minimalis halaman chat (menimpa gaya di atas) ===== */
 .chatpage { grid-template-columns: minmax(0, 1fr); gap: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .chatpage .cchat { border: 0; border-radius: 0; background: transparent; }
