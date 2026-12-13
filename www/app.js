@@ -15,6 +15,7 @@ const native = !!(Cap.isNativePlatform && Cap.isNativePlatform());
 const answerPaused = () => !!(window.AnswerMode && window.AnswerMode.active);
 
 let accounts = [];
+let dupCleaned = 0;              // jumlah akun ganda yang digabung saat memuat data
 // Batas jumlah akun di aplikasi: Free = RelayCore.FREE_LIMITS.maxAccounts (3) + akun tambahan dari paket (Tambahan akun +3 per paket, VIP +6). Mode dev = tanpa batas.
 // Akun yang sudah ada tidak dihapus kalau melebihi batas, hanya penambahan akun baru yang ditolak.
 const accountCap = () => {
@@ -23,6 +24,10 @@ const accountCap = () => {
   return base + extra;
 };
 const capMsg = () => `Batas ${accountCap()} akun. Beli paket Tambahan akun atau VIP lalu masukkan kodenya di Control > Premium untuk menambah.`;
+
+// Akun ganda: identitas = nama + email (logika di RelayCore). Tidak boleh ada dua akun dengan nama atau email yang sama.
+const dupOf = (cand, ignoreId) => RelayCore.findDupAccount(accounts, cand, ignoreId);
+const dupMsg = (d) => `Akun "${d.name}" sudah ada. Tidak boleh ada akun ganda.`;
 
 const openIds = new Set();   // akun yang panel detailnya terbuka
 const cards = new Map();     // id akun -> elemen kartu
@@ -91,7 +96,17 @@ async function loadAccounts() {
       if (!Array.isArray(a.notes)) a.notes = [];
       migrateMemo(a);
     }
-    return list;
+    // Bersihkan akun ganda yang tersimpan dari versi lama
+    const d = RelayCore.dedupeAccounts(list);
+    if (d.removed.length) {
+      dupCleaned = d.removed.length;
+      try {
+        const raw2 = JSON.stringify(d.list);
+        if (native && P.Preferences) await P.Preferences.set({ key: STORE_KEY, value: raw2 });
+        else localStorage.setItem(STORE_KEY, raw2);
+      } catch {}
+    }
+    return d.list;
   } catch { return []; }
 }
 async function saveAccounts() {
@@ -725,14 +740,16 @@ async function saveBackupFile(json) {
 
 // Ekspor: semua akun, setelan, link chat, dan note
 function exportData() {
-  const json = JSON.stringify({ v: 1, accounts });
+  // Ekspor selalu tanpa akun ganda (satu akun = satu entri)
+  const d = RelayCore.dedupeAccounts(JSON.parse(JSON.stringify(accounts)));
+  const json = JSON.stringify({ v: 1, accounts: d.list });
   const area = el('textarea', { class: 'nedit', readonly: true });
   area.value = json;
   area.style.minHeight = '26vh';
   area.addEventListener('focus', () => area.select());
   openModal(closeModal,
     el('div', { class: 'mtitle', text: 'Ekspor data' }),
-    el('div', { class: 'hint2', text: 'Pilih salah satu: simpan sebagai file, atau salin teksnya dan simpan di tempat aman. Isinya termasuk link chat dan catatan.' }),
+    el('div', { class: 'hint2', text: `Pilih salah satu: simpan sebagai file, atau salin teksnya dan simpan di tempat aman. Isinya termasuk link chat dan catatan. ${d.list.length} akun diekspor${d.removed.length ? `, ${d.removed.length} duplikat digabung` : ''}.` }),
     area,
     el('div', { class: 'mact' },
       el('button', { type: 'button', class: 'btn-g', text: 'Tutup', onclick: closeModal }),
@@ -764,10 +781,15 @@ function importData() {
     try { data = JSON.parse(area.value.trim()); } catch { toast('Teks backup tidak valid.'); return; }
     const list = Array.isArray(data) ? data : (data && data.accounts);
     if (!Array.isArray(list)) { toast('Tidak ada akun di backup.'); return; }
-    let n = 0, skipped = 0;
-    for (const raw of list) {
-      if (!raw || typeof raw !== 'object' || !raw.id || !raw.name) continue;
-      if (!accounts.some((x) => x.id === raw.id) && accounts.length >= accountCap()) { skipped++; continue; }   // akun baru melewati batas Free
+    let n = 0, skipped = 0, merged = 0;
+    // Duplikat di dalam file backup digabung dulu; lalu dicocokkan dengan akun yang ada lewat id ATAU nama/email
+    const valid = list.filter((r) => r && typeof r === 'object' && r.id && r.name);
+    const dd = RelayCore.dedupeAccounts(valid);
+    merged += dd.removed.length;
+    for (const raw of dd.list) {
+      const byId = accounts.find((x) => x.id === raw.id);
+      const existing = byId || dupOf(raw);
+      if (!existing && accounts.length >= accountCap()) { skipped++; continue; }   // akun baru melewati batas Free
       const a = {
         status: 'free', percent: 100, resetAt: null, notified: false, command: DEFAULT_CMD,
         projects: [], notes: [], notesOn: false, chatUrl: null, ...raw,
@@ -776,18 +798,25 @@ function importData() {
       if (!Array.isArray(a.notes)) a.notes = [];
       if (typeof a.percent !== 'number') a.percent = 100;
       migrateMemo(a);
-      const cur = accounts.find((x) => x.id === a.id);
-      if (cur) Object.assign(cur, a); else accounts.push(a);
+      if (existing) {
+        if (!byId) merged++;
+        const keepId = existing.id;
+        Object.assign(existing, a, { id: keepId });   // id lokal dipertahankan (sesi login akun tidak hilang)
+      } else accounts.push(a);
       n++;
     }
     if (!n) { toast(skipped ? capMsg() : 'Tidak ada akun valid di backup.', skipped ? 6000 : undefined); return; }
+    // Jaga terakhir: pastikan tidak ada duplikat tersisa setelah penggabungan
+    const fin = RelayCore.dedupeAccounts(accounts);
+    if (fin.removed.length) { accounts = fin.list; merged += fin.removed.length; }
     closeModal();
     commit();
-    toast(skipped ? `${n} akun dipulihkan, ${skipped} dilewati. ${capMsg()}` : `${n} akun dipulihkan.`, skipped ? 7000 : undefined);
+    const extra = merged ? ` ${merged} duplikat digabung.` : '';
+    toast(skipped ? `${n} akun dipulihkan, ${skipped} dilewati.${extra} ${capMsg()}` : `${n} akun dipulihkan.${extra}`, skipped ? 7000 : undefined);
   };
   openModal(closeModal,
     el('div', { class: 'mtitle', text: 'Impor data' }),
-    el('div', { class: 'hint2', text: 'Tempel teks hasil Ekspor data, atau pilih file backup (.json). Akun yang sudah ada diperbarui, akun baru ditambahkan.' }),
+    el('div', { class: 'hint2', text: 'Tempel teks hasil Ekspor data, atau pilih file backup (.json). Akun yang sudah ada (id, nama, atau email sama) diperbarui, akun baru ditambahkan. Tidak ada akun ganda.' }),
     area,
     picker,
     el('div', { class: 'mact' },
@@ -2035,7 +2064,13 @@ function buildCard(a, index) {
   // Panel detail
   r.name = el('input', {
     class: 'dname', placeholder: 'Nama akun', autocomplete: 'off',
-    onchange: (e) => { a.name = e.target.value.trim() || a.name; commit(); },
+    onchange: (e) => {
+      const v = e.target.value.trim();
+      if (!v) { e.target.value = a.name; return; }
+      const d = dupOf({ name: v, email: a.email }, a.id);
+      if (d) { toast(dupMsg(d), 5000); e.target.value = a.name; return; }
+      a.name = v; commit();
+    },
   });
 
   r.when = el('input', {
@@ -2080,6 +2115,8 @@ function buildCard(a, index) {
         e.target.value = a.email || '';
         return;
       }
+      const d = v ? dupOf({ name: a.name, email: v }, a.id) : null;
+      if (d) { toast(dupMsg(d), 5000); e.target.value = a.email || ''; return; }
       a.email = v || null;
       commit();
     },
@@ -2294,6 +2331,8 @@ document.getElementById('addForm').addEventListener('submit', (e) => {
   const input = document.getElementById('newName');
   const name = input.value.trim();
   if (!name) return;
+  const dup = dupOf({ name });
+  if (dup) { toast(dupMsg(dup), 5000); return; }
   if (accounts.length >= accountCap()) { toast(capMsg(), 6000); return; }
   accounts.push({
     id: uid(), name, status: 'free', percent: 100,
@@ -2329,6 +2368,7 @@ document.getElementById('addForm').addEventListener('submit', (e) => {
   bgReady = true;
   syncBg();
   if (Auth.notice) toast(Auth.notice, 9000);
+  if (dupCleaned) toast(`${dupCleaned} akun ganda digabung.`, 7000);
   scheduleAll();
   setInterval(tick, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); drainLimitEvents(); checkDue(); drainBg(); } });
