@@ -30,6 +30,15 @@ Proyek vid yang selesai menampilkan tombol **📂 Ekstrak** di panel Output. Tom
 
 Zip lama tanpa `render.bat` tetap bisa diekstrak; aplikasi memberi tahu bahwa file itu tidak ada.
 
+## Jeda aset (Claudex vid)
+
+1. Kirim brief. Tahap 1 hanya membuat naskah, narasi, dan KEBUTUHAN_ASET, lalu proyek berhenti (status **Menunggu aset**).
+2. Di form Asset Video: unduh narasi, buat mp3 dan srt, tambahkan model, lalu ➤ (atau **Lanjut tanpa aset**).
+3. GLB / VRM di atas 30 MB dibuatkan versi ringan (hanya tekstur). Kalau tetap terlalu besar atau jenisnya lain, bisa kirim ringkasan teks saja.
+4. **📂 Ekstrak** menyalin file asli ke folder `public`, menimpa versi ringan.
+
+Berlaku untuk proyek yang rencananya dibuat di versi ini. Uji: `node windows/test/test_aset.js`.
+
 ## Seret-lepas file
 
 Buka satu proyek estafet, lalu seret file dari Explorer ke jendela Claudex. Bisa juga dilepas langsung di kartu proyek pada daftar proyek. Folder harus di-zip dulu.
