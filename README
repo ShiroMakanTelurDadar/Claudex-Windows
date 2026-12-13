@@ -20,6 +20,16 @@ Tidak perlu secret apa pun. Tidak ada tanda tangan kode, jadi saat instal pertam
 - Repo harus **publik**. Release repo privat tidak bisa dibaca aplikasi tanpa token.
 - Karena installer tidak ditandatangani, siapa pun yang bisa push ke repo ini bisa mengirim kode ke semua pengguna. Jaga akses akun GitHub (aktifkan 2FA).
 
+## Render video (proyek Claudex vid)
+
+Proyek vid yang selesai menampilkan tombol **📂 Ekstrak** di panel Output. Tombol ini mengekstrak zip hasil akhir ke `Downloads\Claudex\<proyek>\<nama zip>` (folder baru tiap kali, tidak menimpa) lalu menawarkan **Buka folder**.
+
+1. Taruh `narration.mp3` dan `narration.srt` di folder `public` (plus model/animasi yang diminta file KEBUTUHAN_ASET).
+2. Klik dua kali `render.bat` di akar proyek. File ini (dibuat skill shirovideo v2.5 ke atas, ada di dalam zip) mengecek Node.js, lalu menjalankan `npm install`, `npm run prep`, `npx tsc --noEmit`, `npm run render`, dan menahan jendela dengan `pause`. Hentikan kapan saja dengan Ctrl+C atau menutup jendela.
+3. Hasil `.mp4` ada di folder `out` (dibuka otomatis setelah selesai).
+
+Zip lama tanpa `render.bat` tetap bisa diekstrak; aplikasi memberi tahu bahwa file itu tidak ada.
+
 ## Seret-lepas file
 
 Buka satu proyek estafet, lalu seret file dari Explorer ke jendela Claudex. Bisa juga dilepas langsung di kartu proyek pada daftar proyek. Folder harus di-zip dulu.
