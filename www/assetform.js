@@ -12,6 +12,7 @@
   const GB = () => (typeof P !== 'undefined' && P.GeckoBrowser) || null;
 
   const MAX_BYTES = 30 * 1024 * 1024;   // batas unggah claude.ai per file
+  const MAX_LOCAL = 500 * 1024 * 1024;  // batas file asli yang disimpan di komputer (Windows)
   const MAX_FILES = 18;
   const SECTIONS = [
     { key: 'model', title: 'Model 3D', need: 'Model yang dibutuhkan', accept: '.glb,.gltf,.vrm,.pmx' },
@@ -57,12 +58,15 @@
     return u8;
   }
 
-  // ctx = { name, zip }
+  // Versi ringan hanya di Windows (file asli ditimpakan lagi saat Ekstrak, fitur yang hanya ada di sana)
+  const canLighten = () => !!(window.AsetLite && GB() && GB().projExtract);
+
+  // ctx = { name, zip, gate }
   function build(ctx) {
     const name = ctx.name;
     let info = null;          // hasil readAssetInfo, null = sedang dibaca
     let loadErr = '';
-    let attached = [];        // [{path, size}] isi <proyek>/Aset/ (tingkat atas saja)
+    let attached = [];        // [{path, size, light}] isi <proyek>/Aset/ (tingkat atas saja); light = yang dikirim menggantikan file asli
     let busy = false;
 
     const root = el('div', { class: 'avf' });
@@ -76,20 +80,47 @@
     });
 
     async function refreshAttached() {
-      try { attached = (await R().fs.list(`${name}/Aset`)).filter((f) => f.path.indexOf('/') < 0).map((f) => ({ path: f.path, size: f.size || 0 })); } catch (_) { attached = []; }
+      const top = async (d) => { try { return (await R().fs.list(`${name}/${d}`)).filter((f) => f.path.indexOf('/') < 0); } catch (_) { return []; } };
+      const light = await top('AsetRingan');
+      attached = (await top('Aset')).map((f) => ({ path: f.path, size: f.size || 0, light: light.find((l) => l.path === f.path || l.path === f.path + '.info.txt') || null }));
       paint();
+    }
+
+    async function dropLight(file) {
+      for (const p of [file, file + '.info.txt']) { try { await R().fs.del(`${name}/AsetRingan/${p}`); } catch (_) {} }
+    }
+
+    // File di atas batas unggah: buat versi ringan; kalau tidak bisa, tawarkan ringkasan teks ("inspeksi saja")
+    async function makeLight(safe, file, u8) {
+      let why = 'jenis file ini tidak bisa diringankan';
+      if (/\.(glb|vrm)$/i.test(safe)) {
+        toast(`Membuat versi ringan ${safe}...`, 4000);
+        try {
+          const r = await window.AsetLite.lighten(u8, window.AsetLite.canvasEncode, MAX_BYTES - 512 * 1024);
+          await writeBytes(`${name}/AsetRingan/${safe}`, r.data);
+          toast(`${safe}: ${fmtSize(file.size)} menjadi ${fmtSize(r.data.length)} (tekstur maks ${r.side}px). File asli tetap dipakai saat render.`, 7000);
+          return true;
+        } catch (e) { why = (e && e.message) || String(e); }
+      }
+      if (!confirm(`"${safe}" ${fmtSize(file.size)} tidak bisa diunggah: ${why}.\n\nKirim ringkasan teksnya saja (inspeksi saja)? File asli tetap disimpan dan dipasang saat Ekstrak.`)) return false;
+      await R().fs.write(`${name}/AsetRingan/${safe}.info.txt`, window.AsetLite.summary(safe, file.size, /\.(glb|vrm)$/i.test(safe) ? u8 : null));
+      return true;
     }
 
     async function addFiles(files) {
       for (const f of files) {
         const ext = extOf(f.name);
         if (!/^(glb|gltf|vrm|pmx|fbx|bvh|mp3|wav|ogg|m4a|srt|vtt|png|jpe?g|webp|mp4|ttf|otf)$/.test(ext)) { toast(`"${f.name}": jenis file tidak dikenal untuk aset video.`, 5000); continue; }
-        if (f.size > MAX_BYTES) { toast(`"${f.name}" ${fmtSize(f.size)}: terlalu besar (maks 30 MB per file).`, 6000); continue; }
+        const big = f.size > MAX_BYTES;
+        if (big && (!canLighten() || f.size > MAX_LOCAL)) { toast(`"${f.name}" ${fmtSize(f.size)}: terlalu besar (maks ${canLighten() ? '500' : '30'} MB per file).`, 6000); continue; }
         const safe = RC.safePath(f.name);
         if (!safe || safe.indexOf('/') >= 0) { toast(`Nama file "${f.name}" tidak valid. Ganti namanya (tanpa karakter khusus).`, 6000); continue; }
         if (!attached.some((a) => a.path === safe) && attached.length >= MAX_FILES) { toast(`Maksimal ${MAX_FILES} file per kiriman.`, 5000); break; }
         try {
-          await writeBytes(`${name}/Aset/${safe}`, new Uint8Array(await f.arrayBuffer()));
+          const u8 = new Uint8Array(await f.arrayBuffer());
+          await dropLight(safe);
+          if (big && !(await makeLight(safe, f, u8))) continue;
+          await writeBytes(`${name}/Aset/${safe}`, u8);
         } catch (e) { toast(`Gagal menyimpan "${f.name}": ${(e && e.message) || e}`, 6000); continue; }
         await refreshAttached();
       }
@@ -97,6 +128,7 @@
 
     async function removeFile(path) {
       try { await R().fs.del(`${name}/Aset/${path}`); } catch (_) {}
+      await dropLight(path);
       await refreshAttached();
     }
 
@@ -130,7 +162,7 @@
       const chips = mine.length
         ? el('div', { class: 'avfiles' }, ...mine.map((a) => el('div', { class: 'avchip' },
           el('span', { class: 'avcn', text: a.path, title: a.path }),
-          el('span', { class: 'avcs', text: a.size ? fmtSize(a.size) : '' }),
+          el('span', { class: 'avcs', text: (a.size ? fmtSize(a.size) : '') + (a.light ? (/\.info\.txt$/.test(a.light.path) ? ' · ringkasan saja' : ` · dikirim ${fmtSize(a.light.size || 0)}`) : '') }),
           el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': `Hapus ${a.path}`, onclick: () => removeFile(a.path) }))))
         : null;
       const kids = [el('div', { class: 'avh2', text: sec.title }),
@@ -154,10 +186,11 @@
       if (info && !any && info.needs) kids.push(el('div', { class: 'avwarn', text: 'Daftar aset tidak terbaca otomatis. Isi file kebutuhan:' }), el('pre', { class: 'avraw', text: info.needs.slice(0, 2500) }));
       for (const sec of SECTIONS) { const n = sectionNode(sec); if (n) kids.push(n); }
       kids.push(fileIn);
+      if (ctx.gate) kids.push(el('button', { type: 'button', class: 'btn-g rb', text: 'Lanjut tanpa aset', onclick: () => skip() }));
       const m = missing();
       kids.push(el('div', { class: 'avfoot', text: attached.length
         ? `${attached.length} file siap dikirim${m.length ? ` · belum ada (wajib): ${m.join(', ')}` : ''}. Ketuk ➤ di bawah untuk mengirim dan memulai.`
-        : 'Tambahkan file aset, lalu ketuk ➤ di bawah. Proyek langsung berjalan.' }));
+        : ctx.gate ? 'Proyek dijeda. Unduh narasi, buat mp3 dan srt, tambahkan aset, lalu ketuk ➤ di bawah.' : 'Tambahkan file aset, lalu ketuk ➤ di bawah. Proyek langsung berjalan.' }));
       body.replaceChildren(...kids);
     }
 
@@ -170,6 +203,13 @@
       return out;
     }
 
+    async function skip() {
+      if (busy) return;
+      busy = true;
+      try { await R().addGateAssets(name, { skip: true }); } catch (e) { toast('Gagal melanjutkan: ' + ((e && e.message) || e), 7000); }
+      finally { busy = false; }
+    }
+
     async function submit(note) {
       if (busy) return false;
       if (!R() || !R().addAssetStep) { toast('Fitur ini butuh aplikasi versi terbaru.'); return false; }
@@ -177,7 +217,7 @@
       if (!attached.length) { toast('Tambahkan file aset dulu lewat tombol +.', 5000); return false; }
       busy = true;
       try {
-        const ok = await R().addAssetStep(name, { files: attached.map((a) => a.path), missing: missing(), note: note || '' });
+        const ok = await R()[ctx.gate ? 'addGateAssets' : 'addAssetStep'](name, { files: attached.map((a) => a.path), missing: missing(), note: note || '' });
         return !!ok;
       } catch (e) { toast('Gagal mengirim aset: ' + ((e && e.message) || e), 7000); return false; }
       finally { busy = false; }
@@ -197,7 +237,7 @@
 
   // Satu form per proyek + zip hasil akhir (key berubah kalau ada tahap baru), supaya pilihan file tidak hilang saat kolom chat digambar ulang
   function node(ctx) {
-    const key = `${ctx.name}|${ctx.zip}`;
+    const key = `${ctx.name}|${ctx.zip}|${ctx.gate ? 1 : 0}`;
     if (!cache.node || cache.key !== key) {
       const b = build(ctx);
       cache = { key, node: b.root, api: b };
