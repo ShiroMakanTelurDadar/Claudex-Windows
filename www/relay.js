@@ -1,1241 +1,1115 @@
-// Estafet: satu proyek dipecah jadi langkah kecil yang dikerjakan di chat baru, dan kalau akun kena limit, langkah yang sama diulang
-// di akun berikutnya. Semua keadaan dipegang aplikasi (bukan Claude), jadi limit mendadak tidak menghilangkan hasil yang sudah tersimpan.
+// Estafet: geser ke kiri di halaman utama (list akun) -> DAFTAR PROYEK (+ Proyek baru) -> ketuk satu proyek -> HALAMAN CHAT proyek itu:
+// kolom chat di kiri (brief, rencana, tiap langkah, balasan Claude), panel di kanan (Cek akun, Pancing akun, Input file, Output file, List akun, Log).
+// Panah bulat di pojok, tombol back Android, atau geser ke kanan dari tepi kiri = mundur satu halaman.
 //
-//   Penyimpanan  : <files>/Projects/<nama>/{In,Out,State}   (lewat plugin native projWrite / projRead / projList / projDelete)
-//   In/brief.md  : brief dari pengguna
-//   State/job.json, plan.json, progress.md, log.jsonl, raw/  : keadaan job, rencana, progres, catatan kejadian, balasan mentah + data percakapan
-//   Out/         : file hasil tiap langkah
-//
-// Memakai sesi tersembunyi pancingan (mode "work" / "dump" di GeckoBrowser.bait). Logika murni ada di relay-core.js.
+// Halaman ini hanya tampilan. Semua kerja estafet (rencana, langkah, ganti akun saat limit) tetap di relay.js, lewat window.Relay.
+//   Kolom chat  : dibangun dari In/brief.md, State/log.jsonl, dan balasan mentah State/raw/*.md proyek yang dipilih.
+//   Kotak ketik : tulis brief proyek (disimpan di In/brief.md). Hanya bisa sebelum rencana dibuat.
+//   Input file  : file teks di In/ proyek (selain brief.md). Ikut ke prompt rencana dan tiap langkah.
+//   Output file : file hasil di Out/ proyek. ⬇ menyalin ke folder Download.
+//   List akun   : semua akun. Yang bernomor = ada di pool proyek (urutan = prioritas). Ketuk = masuk / keluar pool (saat proyek tidak berjalan).
 (function () {
   'use strict';
   const RC = window.RelayCore;
-  const g = () => (typeof P !== 'undefined' && P.GeckoBrowser) || null;
-  const ready = () => { const G = g(); return !!(typeof native !== 'undefined' && native && G && G.bait && G.projWrite); };
+  const R = () => window.Relay || null;
+  const rready = () => { const r = R(); return !!(r && r.ready && r.ready()); };
 
-  const STEP_TIMEOUT = 40 * 60 * 1000;   // ms: batas MUTLAK satu tahap (sejak halaman siap). Tahap yang masih jalan tidak boleh dipotong lalu diulang dari awal; macet dideteksi terpisah (why:stuck)
-  const PLAN_TIMEOUT = 6 * 60 * 1000;
-  const DUMP_TIMEOUT = 120000;
-  const MAX_TRIES = 3;                   // langkah yang selesai dijawab tapi file hasilnya tetap tidak lengkap: menyerah setelah ini
-  const MAX_FAILS = 3;                   // chat tidak terkirim (belum ada balasan) berturut-turut di satu akun: baru setelah 3 kali akun itu dilewati
-  const WAIT_COND_MS = 10 * 60 * 1000;   // syarat Wi-Fi / charging belum terpenuhi: cek lagi lewat alarm (bukan polling)
-  const KEEP_CHATS = 2;                  // chat estafet yang disimpan per akun di claude.ai; yang lebih lama dihapus
-  const RAW_KEEP = 8;                    // jumlah balasan mentah terakhir yang disimpan per proyek
+  const MAX_FILE = 300 * 1024;    // byte: batas ukuran satu file input teks
+  const MAX_ZIP = 30 * 1024 * 1024;   // byte: batas ukuran satu zip input (batas unggah claude.ai 30 MB per file)
+  const LOG_SHOW = 150;           // jumlah catatan log terakhir yang ditampilkan di kolom chat
 
-  const STATUS_LABEL = {
-    queued: 'Antre', running: 'Berjalan', waiting_limit: 'Menunggu limit', waiting_login: 'Perlu login',
-    waiting_cond: 'Menunggu Wi-Fi/charging', waiting_manual: 'Perlu bantuan manual',
-    done: 'Selesai', failed: 'Gagal', cancelled: 'Dibatalkan',
-  };
+  // ---------- Keadaan ----------
+  let page = null;           // halaman chat satu proyek
+  let listPage = null, listEl = null;   // halaman daftar proyek
+  let curName = '';          // nama proyek yang dipilih
+  let job = null;            // job.json proyek itu (salinan terbaru)
+  let timeline = '';         // penanda isi kolom chat terakhir (supaya tidak digambar ulang tanpa perubahan)
+  let stagesOpen = false;    // panel Output: kelompok "Zip per tahap" terbuka atau tertutup
+  let waitEl = null;          // gelembung "Bekerja di ..." yang sedang tampil (diperbarui langsung oleh liveUpdate)
+  let liveBusy = false, liveSig = '';
+  let accSig = '';            // tanda isi panel akun terakhir (supaya tidak digambar ulang kalau tidak berubah)
+  let settleT = null;         // pewaktu: halaman geser selesai -> halaman di bawahnya disembunyikan (hemat gambar ulang)
+  let pendingMark = '';       // penanda yang sedang digambar; jadi timeline setelah berhasil
+  let timer = null;
+  let titleEl = null, actBtn = null, moreBtn = null, barEl = null, stEl = null;
+  let msgsEl = null, inputEl = null, sendBtn = null, cbarEl = null;
+  let inEl = null, outEl = null, accEl = null, fileIn = null, logEl = null;
+  let logText = '', logMark = '';
+  let inFiles = [], outFiles = [];
 
-  // ---------- File ----------
-  const fs = {
-    async write(path, content, append) { await g().projWrite({ path, content, append: !!append }); },
-    // Tulis data biner (zip) per potongan base64
-    async writeB64(path, b64, append) { await g().projWrite({ path, content: b64, b64: true, append: !!append }); },
-    async read(path) { const r = await g().projRead({ path }); return r && r.exists ? r.content : null; },
-    async list(path) { const r = await g().projList({ path }); return (r && r.items) || []; },
-    async dirs(path) { const r = await g().projList({ path, dirs: true }); return (r && r.items) || []; },
-    async del(path) { await g().projDelete({ path }); },
-  };
-  const jp = (name, rest) => `${name}/${rest}`;
+  const name = (a) => (typeof shortName === 'function' ? shortName(a.name) : a.name);
+  const accs = () => (typeof accounts !== 'undefined' ? accounts : []);
+  const jp = (rest) => `${curName}/${rest}`;
+  const running = () => !!(R() && R().isRunning && R().isRunning(curName));
+  const hhmm = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
-  async function loadJob(name) {
-    try {
-      const t = await fs.read(jp(name, 'State/job.json'));
-      const j = t ? JSON.parse(t) : null;
-      if (j && j.type === 'plus') j.type = 'default';   // 'plus' pernah dipakai sebentar, kini jadi Claudex (id default)
-      return j;
-    } catch (_) { return null; }
-  }
-  const saveJob = (job) => {
-    RC.timerTick(job, Date.now());
-    const i = jobs.findIndex((x) => x.name === job.name);
-    if (i >= 0) jobs[i] = job;   // tampilan (chat.js) membaca daftar ini: timer ikut hidup
-    return fs.write(jp(job.name, 'State/job.json'), JSON.stringify(job, null, 1));
-  };
-  const logEv = (name, ev, extra) => fs.write(jp(name, 'State/log.jsonl'), JSON.stringify(Object.assign({ t: Date.now(), ev }, extra || {})) + '\n', true).catch(() => {});
-
-  // ---------- Notifikasi ----------
-  const hashId = (s) => { let h = 7; for (const c of s) h = (h * 33 + c.charCodeAt(0)) | 0; return (Math.abs(h) % 2147000000) + 100; };
-  const waiting = new Map();   // nama proyek -> jam (ms) akun pertama reset
-  // app.js (scheduleAll) menghapus semua notifikasi terjadwal lalu memasang ulang. Ini menitipkan notifikasi proyek ke daftar itu.
-  window.relayNotifItems = () => [...waiting].filter(([, t]) => t > Date.now()).map(([name, t]) => ({
-    id: hashId('w:' + name),
-    title: `Proyek "${name}" bisa dilanjutkan`,
-    body: 'Limit akun sudah reset. Ketuk untuk melanjutkan.',
-    schedule: { at: new Date(t), allowWhileIdle: true },
-    extra: { kind: 'relay', project: name },
-  }));
-  async function notifyNow(title, body, name) {
-    try { toast(`${title}. ${body}`, 7000); } catch (_) {}
-    try {
-      if (P.LocalNotifications) await P.LocalNotifications.schedule({ notifications: [{ id: hashId('n:' + name + Date.now()), title, body, extra: { kind: 'relay', project: '' } }] });
-    } catch (_) {}
-  }
-  const wakers = new Map();
-  // Menunggu reset: tanpa polling. Hanya satu pewaktu JS (kalau aplikasi hidup) + alarm sistem (membangunkan walau layar mati / app ditutup).
-  function armWake(job) {
-    clearTimeout(wakers.get(job.name));
-    wakers.delete(job.name);
-    const waitingJob = (job.status === 'waiting_limit' || job.status === 'waiting_cond') && job.waitUntil;
-    if (!waitingJob) { waiting.delete(job.name); try { const G = g(); if (G && G.relayAlarm) G.relayAlarm({ project: job.name, at: 0 }).catch(() => {}); } catch (_) {} return; }
-    if (job.status === 'waiting_limit') waiting.set(job.name, job.waitUntil); else waiting.delete(job.name);
-    const ms = Math.max(1000, job.waitUntil - Date.now() + 3000);
-    if (ms < 2147000000) wakers.set(job.name, setTimeout(() => { wakers.delete(job.name); runJob(job.name); }, ms));
-    try { const G = g(); if (G && G.relayAlarm) G.relayAlarm({ project: job.name, at: job.waitUntil + 3000 }).catch(() => {}); } catch (_) {}
-    if (typeof scheduleAll === 'function') scheduleAll();
-  }
-
-  // Layanan latar depan: wake = true hanya saat tahap aktif; saat menunggu cukup notifikasi persisten.
-  function keepOn(wake, text) { try { const G = g(); if (G && G.keepAlive) G.keepAlive({ on: true, wake: !!wake, text: text || '' }).catch(() => {}); } catch (_) {} }
-  function keepOff() {
-    try {
-      const G = g();
-      const want = !!(typeof settings !== 'undefined' && settings.firstDone && (settings.autoMin || settings.quietOn));
-      const anyWait = jobs.some((j) => j.status === 'waiting_limit' || j.status === 'waiting_cond');
-      if (anyWait) keepOn(false, 'Menunggu reset limit (hemat baterai)');
-      else if (!want && G && G.keepAlive) G.keepAlive({ on: false }).catch(() => {});
-    } catch (_) {}
-  }
-
-  // ---------- Akun ----------
-  // Akun baru saja terbukti limit. Pastikan jam resetnya di masa depan, kalau tidak pemilih akun akan memakainya lagi dan job berputar terus
-  // (mis. waktu manual lama yang sudah lewat, atau teks limit tidak terbaca).
-  function markLimit(a, text, url) {
-    onLimitSeen(a.id, text, url, Date.now());
-    const ok = a.status === 'working' && a.resetAt && Date.parse(a.resetAt) > Date.now() + 30000;
-    if (ok) return;
-    const p = typeof parseResetAt === 'function' ? parseResetAt(text || '') : null;
-    const future = p && p.getTime() > Date.now() ? p : null;
-    a.status = 'working'; a.notified = false;
-    a.resetAt = (future || new Date(Date.now() + 5 * 3600e3)).toISOString();
-    a.resetSrc = future ? 'auto' : 'default';
-    commit();
-  }
-
-  // ---------- Hapus chat lama ----------
-  // Tiap langkah membuat chat baru di claude.ai. Paket serah-terima dibuat dari penyimpanan aplikasi (progress.md, file Out), bukan dari
-  // chat lama, jadi chat yang sudah selesai tidak dibaca lagi. Yang disimpan hanya KEEP_CHATS terbaru per akun, sisanya dihapus lewat sesi tersembunyi.
-  // Daftar chat disimpan di _chats/registry.json: { idAkun: [{url, at, project, fails}] }.
-  const CHAT_RE = /^https:\/\/claude\.ai\/chat\/[0-9a-f-]{36}/i;
-  async function loadReg() { try { const t = await fs.read('_chats/registry.json'); return t ? JSON.parse(t) : {}; } catch (_) { return {}; } }
-  // registerOnly = hanya catat chat di daftar, jangan hapus sekarang (hapus di antara tahap memakan 1 sampai 7 menit per tahap; dihapus sekali setelah proyek selesai)
-  async function trimChats(run, a, url, project, registerOnly) {
-    const G = g();
-    const reg = await loadReg();
-    const list = reg[a.id] = reg[a.id] || [];
-    const m = CHAT_RE.exec(url || '');
-    if (m && !list.some((x) => x.url === m[0])) list.push({ url: m[0], at: Date.now(), project, fails: 0 });
-    list.sort((x, y) => x.at - y.at);
-    if (registerOnly) { await fs.write('_chats/registry.json', JSON.stringify(reg)); return; }
-    while (list.length > KEEP_CHATS && !run.cancel) {
-      const old = list[0];
-      let dr;
-      try { dr = await G.bait({ accountId: a.id, url: old.url, mode: 'delete', timeoutMs: 60000 }); }
-      catch (e) { dr = { state: 'fail' }; }
-      if (dr.error === 'cancel' || dr.error === 'busy' || run.cancel) break;
-      if (dr.state === 'deleted') { list.shift(); await logEv(project, 'chat-del', { account: a.name }); continue; }
-      // Gagal (mis. chat sudah dihapus manual, atau halaman belum siap): coba lagi di langkah berikutnya, menyerah setelah 3 kali
-      old.fails = (old.fails || 0) + 1;
-      await logEv(project, 'chat-del-fail', { account: a.name, try: old.fails, why: typeof baitWhy === 'function' ? baitWhy(dr.text) : '' });
-      if (old.fails >= 2) { list.shift(); continue; }
-      break;
-    }
-    await fs.write('_chats/registry.json', JSON.stringify(reg));
-  }
-
-  // ---------- Prompt ----------
-  // File lampiran proyek (In/, selain brief.md). Hanya teks yang ditempel ke prompt; zip/biner dilampirkan sebagai file di tahap 1 (lihat attachmentsFor).
-  const BIN_RE = /\.(zip|glb|gltf|pmx|vrm|fbx|png|jpe?g|gif|webp|mp4|mp3|wav|ttf|otf|woff2?)$/i;
-  async function readInFiles(name, type) {
-    const out = [];
-    for (const f of await fs.list(jp(name, 'In'))) {
-      if (f.path === 'brief.md' || BIN_RE.test(f.path) || (type && RC.isAttach(f.path, type)) || /\.(docx?|pdf|pptx?|xlsx?|odt)$/i.test(f.path)) continue;
-      const c = await fs.read(jp(name, 'In/' + f.path));
-      if (c != null) out.push({ path: f.path, content: c });
-    }
-    return out;
-  }
-  // Lampiran yang diunggah ke chat tahap ini (path relatif terhadap Projects). Tahap N>1: hanya zip tahap sebelumnya. Tahap 1: zip dari In/.
-  // type = jenis proyek (shiro / doc / kosong = proyek lama: hanya zip). Jenis baru boleh melampirkan mp3, glb, docx, pdf, gambar, dst. (lihat RC.TYPES)
-  async function inZips(name, type) {
-    const re = RC.attachRe(type);
-    const L = RC.limitsFor(type);
-    return (await fs.list(jp(name, 'In'))).filter((f) => re.test(f.path)).slice(0, L ? Math.min(L.maxAttach, RC.attachLimit(type)) : RC.attachLimit(type));
-  }
-  async function attachmentsFor(job, cur) {
-    // Permintaan rencana: zip dari pemilik proyek ikut dilampirkan supaya rencana dibuat berdasarkan isinya
-    if (cur.kind === 'plan') return (await inZips(job.name, job.type)).map((f) => jp(job.name, 'In/' + f.path));
-    if (cur.kind !== 'step') return [];
-    if (cur.index > 0) return [jp(job.name, 'Out/' + job.plan.steps[cur.index - 1].zip)];
-    const ups = (await inZips(job.name, job.type)).map((f) => jp(job.name, 'In/' + f.path));
-    // Doc: brief ringkas ikut dilampirkan di tahap 1 supaya skill membacanya lewat baca_brief.py (tahap berikutnya: brief.md ada di dalam zip)
-    if (job.type === 'doc' && (await fs.read(jp(job.name, 'In/brief.md')))) ups.push(jp(job.name, 'In/brief.md'));
-    return ups;
-  }
-  function hintFor(job) { return limitsOf(job) ? '' : RC.budgetHint(job.stats); }
-  const maxStages = () => RC.clampSteps((typeof settings !== 'undefined' && settings.maxStages) || RC.MAX_STEPS);
-  // Batas Claudex gratis (null = tanpa batas: Claudex S, jenis lain, atau proyek lama)
-  const limitsOf = (job) => RC.limitsFor(job && job.type);
-  const maxStagesFor = (job) => { const L = limitsOf(job); return L ? Math.min(maxStages(), L.maxSteps) : maxStages(); };
-  async function promptFor(job, cur) {
-    if (cur.kind === 'plan') {
-      let brief = await fs.read(jp(job.name, 'In/brief.md')) || '';
-      const zs = await inZips(job.name, job.type);
-      if (zs.length) brief += `\n\n[Lampiran dari pemilik proyek: ${zs.map((f) => f.path).join(', ')}. Buka lampiran itu dan pelajari isinya sebelum membuat rencana.]`;
-      return RC.buildPlanPrompt(brief, await readInFiles(job.name, job.type), { maxSteps: maxStagesFor(job), hint: hintFor(job), type: job.type, saver: !limitsOf(job) });
-    }
-    if (cur.kind === 'split') return RC.buildSplitPrompt(job.plan, cur.index, job.split && job.split.why, Math.max(2, Math.min(5, maxStagesFor(job) - job.plan.steps.length + 1)));
-    return stepPromptText(job, cur.step, cur.index, RC.buildProgress(job.name, job.plan, job.steps), await readInFiles(job.name, job.type), await fs.read(jp(job.name, 'In/brief.md')) || '');
-  }
-  // Satu-satunya tempat prompt tahap disusun: dipakai promptFor (JS) dan chainSpecFor (prompt untuk native), supaya keduanya tidak bisa berbeda
-  function stepPromptText(job, step, index, progress, inFiles, brief) {
-    return RC.buildStepPrompt({
-      plan: job.plan, step, index, inFiles, type: job.type, saver: !limitsOf(job),
-      // percobaan ke-2 dan ke-3 sebuah tahap: sertakan petunjuk cari penyebab (tahap yang belum pernah gagal: kosong)
-      hint: [hintFor(job), RC.retryHint((job.tries && job.tries[step.id]) || 0, MAX_TRIES, job.tryWhy && job.tryWhy[step.id])].filter(Boolean).join('\n'),
-      prevZip: index > 0 ? job.plan.steps[index - 1].zip : '', progress, brief,
+  // ---------- Isi pesan: teks + blok kode (tanpa innerHTML) ----------
+  function fillBody(box, text) {
+    box.replaceChildren();
+    const parts = String(text || '').split(/```/);
+    parts.forEach((p, i) => {
+      if (i % 2 === 1) {
+        const nl = p.indexOf('\n');
+        const code = nl >= 0 && /^[\w+#.-]*$/.test(p.slice(0, nl).trim()) ? p.slice(nl + 1) : p;
+        box.append(el('pre', { class: 'cmcode', text: code.replace(/\n$/, '') }));
+      } else if (p.trim()) {
+        box.append(el('div', { class: 'cmtext', text: p.replace(/^\n+|\n+$/g, '') }));
+      }
     });
+    if (!box.childNodes.length) box.append(el('div', { class: 'cmtext', text: '' }));
   }
-  // Spesifikasi untuk native: prompt tahap-tahap berikutnya (bagian PROGRES diisi native dari hasil tahap sebelumnya) dan syarat perangkat
-  const PROGRESS_PLACE = '@@PROGRESS@@';
-  async function chainSpecFor(job, cur, a) {
-    if (cur.kind !== 'step' || !job.plan) return null;
-    if (typeof settings !== 'undefined' && settings.relayNative === false) return null;
-    if (!g().deviceState) return null;   // APK lama
-    const inFiles = await readInFiles(job.name, job.type);
-    const brief = await fs.read(jp(job.name, 'In/brief.md')) || '';
-    const prompts = {};
-    for (let i = cur.index + 1; i < job.plan.steps.length; i++) {
-      const s = job.plan.steps[i];
-      prompts[s.id] = stepPromptText(job, s, i, PROGRESS_PLACE, inFiles, brief);
-    }
-    const st = typeof settings !== 'undefined' ? settings : {};
-    return {
-      project: job.name, accountId: a.id, accountName: a.name, url: CLAUDE_URL, step: cur.step.id, zip: cur.step.zip,
-      timeoutMs: STEP_TIMEOUT, prompts, wifi: !!st.relayWifi, charge: !!st.relayCharge,
-      meteredMb: st.relayMeteredMb != null ? Number(st.relayMeteredMb) || 0 : 5,
-    };
-  }
-  const writeProgress = (job) => fs.write(jp(job.name, 'State/progress.md'), RC.buildProgress(job.name, job.plan, job.steps));
+  const bubble = (role, text) => { const b = el('div', { class: `cpmsg ${role}` }); fillBody(b, text); return b; };
 
-  function curStep(job) {
-    if (!job.plan) return { kind: 'plan' };
-    if (job.split && job.split.go) return { kind: 'split', index: job.split.index };
-    for (let i = 0; i < job.plan.steps.length; i++) {
-      const s = job.plan.steps[i];
-      if ((job.steps[s.id] || {}).status !== 'done') return { kind: 'step', step: s, index: i };
-    }
-    return null;
-  }
-
-  // ---------- Satu putaran job ----------
-  let running = null;   // {name, cancel}
-
-  async function deviceOk() {
-    if (typeof settings === 'undefined' || !(settings.relayWifi || settings.relayCharge)) return '';
-    try {
-      const d = await g().deviceState();
-      if (settings.relayWifi && !d.wifi) return 'menunggu Wi-Fi';
-      if (settings.relayCharge && !d.charging) return 'menunggu charger';
-    } catch (_) { /* tidak bisa membaca: jangan menahan */ }
-    return '';
-  }
-
-  async function askBatteryOnce() {
-    try {
-      if (typeof settings === 'undefined' || settings.battAsked) return;
-      const st = await g().bgStatus();
-      settings.battAsked = true;
-      if (typeof saveSettings === 'function') saveSettings();
-      if (st && st.battery === false) {
-        toast('Izinkan aplikasi diabaikan dari penghematan baterai supaya estafet jalan saat HP tidur.', 8000);
-        await g().bgOpen({ what: 'battery' });
+  // ---------- Kolom chat: alur proyek ----------
+  // Satu baris log -> kalimat singkat. null = tidak ditampilkan.
+  function logLine(o) {
+    const acc = o.account ? ` (${shortName(o.account)})` : '';
+    switch (o.ev) {
+      case 'created': return 'Proyek dibuat.';
+      case 'start': return `Mulai. Akun di pool: ${o.pool}.`;
+      case 'send': return `${o.tag === 'plan' ? 'Meminta rencana' : 'Mengirim langkah ' + o.tag} ke ${shortName(o.account || '')}...`;
+      case 'plan': return `Rencana siap: ${o.steps} langkah.`;
+      case 'plan-bad': return `Rencana belum valid (${o.err || ''}), diulang. Percobaan ${o.try}.`;
+      case 'files': return `${o.saved} file disimpan (${o.got}/${o.of}).`;
+      case 'step-done': return `Langkah ${o.tag} selesai${acc}${o.ms ? ' · ' + RC.fmtDur(o.ms) : ''}.`;
+      case 'incomplete': return `Langkah ${o.tag} belum lengkap, kurang: ${(o.missing || []).join(', ')}`;
+      case 'wait-limit': return `Semua akun limit. Lanjut otomatis jam ${atShort(o.until)}.`;
+      case 'no-account': return 'Tidak ada akun yang bisa dipakai. Cek login akun.';
+      case 'chat-del': return `Chat lama dihapus${acc}.`;
+      case 'chat-del-fail': return `Gagal menghapus chat lama${acc} (percobaan ${o.try}).`;
+      case 'revision': return `Revisi ${o.n} diminta. Langkah ${o.tag} ditambahkan.`;
+      case 'split-start': return `Memecah tahap ${o.tag || ''} jadi tahap yang lebih kecil...`;
+      case 'split-ok': return `Tahap berhasil dipecah. Rencana sekarang ${o.steps} langkah.`;
+      case 'stage-fail': return `Langkah ${o.tag} gagal di ${shortName(o.account || '')} (tanpa zip).`;
+      case 'no-zip': return `Langkah ${o.tag}: zip belum terunduh (percobaan ${o.try}).`;
+      case 'cancelled': return 'Dibatalkan.';
+      case 'done': return `Proyek selesai${o.total ? ` · total ${RC.fmtDur(o.total)} (kerja ${RC.fmtDur(o.work)}${o.wait >= 1000 ? ', tunggu limit ' + RC.fmtDur(o.wait) : ''})` : ''}.`;
+      case 'failed': return 'Gagal: ' + (o.msg || '');
+      case 'error': return 'Error: ' + (o.msg || '');
+      case 'result': {
+        if (o.state === 'limit') return `Akun ${shortName(o.account || '')} kena limit. Pindah ke akun berikutnya.`;
+        if (o.state === 'loggedout') return `Akun ${shortName(o.account || '')} belum login. Dilewati.`;
+        if (o.state === 'fail') return `Gagal di ${shortName(o.account || '')}${o.why ? ': ' + o.why : ''}.`;
+        return `Balasan dari ${shortName(o.account || '')}: ${o.chars} karakter${o.ms ? ' · ' + RC.fmtDur(o.ms) : ''}${o.timedOut ? ' (waktu habis)' : ''}.`;
       }
-    } catch (_) { /* abaikan */ }
-  }
-
-  async function runJob(name) {
-    if (window.AnswerMode && window.AnswerMode.active) { toast('Mode Jawab aktif. Estafet dijeda; matikan Mode Jawab dulu.', 5000); return; }
-    if (running) { toast('Ada proyek lain yang sedang berjalan.'); return; }
-    const G = g();
-    if (!ready()) { toast('Butuh APK versi terbaru (fitur estafet belum ada di APK ini).'); return; }
-    { const j0 = await loadJob(name); if (j0 && premiumLocked(j0.type)) { toast('Proyek ini memakai jenis yang belum ada di paketmu. Beli paketnya atau VIP, lalu aktifkan kode di Control > Premium.', 6000); return; } }
-    { const j0 = await loadJob(name); if (j0 && !j0.plan && j0.type === 'doc' && !String((j0.form && j0.form.judul) || '').trim() && !(j0.form && j0.form.mode === 'format')) { toast('Isi judul laporan di template dulu.', 6000); return; } }
-    { const j0 = await loadJob(name); if (j0 && !j0.plan && j0.type === 'doc' && j0.form && j0.form.mode === 'format' && !(await inZips(name, 'doc')).length) { toast('Lampirkan file .docx yang mau disesuaikan formatnya lewat Input file dulu.', 6000); return; } }
-    { const j0 = await loadJob(name); if (j0 && !j0.plan) { const b0 = await fs.read(jp(name, 'In/brief.md')); if (!b0 || b0.trim().length < 20) { toast('Tulis brief proyek di kolom chat dulu (minimal 20 karakter).', 6000); return; } } }
-    if (typeof checking !== 'undefined' && (checking || (typeof resumeBusy !== 'undefined' && resumeBusy))) { toast('Tunggu pengecekan akun selesai dulu.'); return; }
-    const run = { name, cancel: false };
-    running = run;
-    checking = true;   // cegah cek otomatis memakai sesi tersembunyi selama job (satu sesi GeckoView hidup sekali)
-    await askBatteryOnce();
-    renderList();
-    try {
-      await loop(run);
-    } catch (e) {
-      try {
-        const job = await loadJob(name);
-        if (job) { job.status = 'failed'; job.error = 'Error: ' + ((e && e.message) || e); await saveJob(job); await logEv(name, 'error', { msg: job.error }); }
-      } catch (_) {}
-    } finally {
-      running = null;
-      checking = false;
-      await refreshJobs();
-      keepOff();
+      default: return null;
     }
   }
 
-  async function loop(run) {
-    const name = run.name;
-    const G = g();
-    let job = await loadJob(name);
-    if (!job) throw new Error('job.json tidak ditemukan');
-    job.stats = job.stats || { runs: [], streak: {} };
-    job.stageFails = job.stageFails || {};
-    const skip = new Set();
-    const fails = new Map();
-    job.status = 'running'; job.error = ''; job.waitUntil = 0;
-    await saveJob(job);
-    await logEv(name, 'start', { pool: job.pool.length });
-    armWake(job);
-    renderList();
+  async function buildTimeline() {
+    const r = R();
+    const fs = r.fs;
+    const [brief, logTxt] = await Promise.all([fs.read(jp('In/brief.md')), fs.read(jp('State/log.jsonl'))]);
+    const evs = [];
+    for (const l of String(logTxt || '').split('\n')) { if (!l) continue; try { evs.push(JSON.parse(l)); } catch (_) {} }
+    // Penanda perubahan: panjang log + status + jumlah balasan
+    const mark = `${curName}|${evs.length}|${job && job.status}|${job && job.seq}|${job && job.lastAccount}|${job && job.current}|${running() ? 1 : 0}|${job && job.type}|${job && job.plan ? 1 : 0}`;
+    if (mark === timeline) return null;
+    pendingMark = mark;   // baru dianggap tampil setelah berhasil digambar (kalau galat, dicoba lagi di detik berikutnya)
 
-    while (!run.cancel) {
-      let cur = curStep(job);
-      if (!cur) {
-        job.status = 'done'; await saveJob(job);
-        { const v = RC.timerView(job, Date.now()); await logEv(name, 'done', v ? { total: v.total, work: v.work, wait: v.wait } : {}); }
-        if (!job.doneNotified) await notifyNow(`Proyek "${name}" selesai`, 'Semua tahap sudah dikerjakan. Zip terakhir = hasil akhir.', name);
-        // Hapus chat lama sekali di akhir (waktunya tidak masuk total proyek)
-        for (const id of job.pool || []) {
-          const pa = accounts.find((x) => x.id === id);
-          if (!pa || run.cancel) continue;
-          try { await trimChats(run, pa, '', name); } catch (_) { /* abaikan */ }
+    const kids = [];
+    // Jenis Doc, sebelum rencana dibuat: template menggantikan brief tertulis. Sesudahnya brief hasil template tampil sebagai gelembung biasa.
+    const docForm = !!(job && job.type === 'doc' && !job.plan && window.DocTpl);
+    if (docForm) kids.push(window.DocTpl.node(curName, job.form, { disabled: () => !!(job && job.plan) || running(), onChange: saveForm }));
+    else if (brief) kids.push(bubble('user', brief));
+    if (job && job.plan) {
+      const lines = job.plan.steps.map((s, i) => `${(job.steps[s.id] || {}).status === 'done' ? '✓' : '○'} ${i + 1}. ${s.title}  →  ${(s.outputs || [s.zip]).join(', ')}`);
+      kids.push(bubble('ai plan', 'Rencana:\n' + lines.join('\n')));
+    }
+    // Balasan mentah: Nth log "result" = seq N. Hanya beberapa terakhir yang masih tersimpan.
+    const rawBySeq = new Map();
+    for (const p of (job && job.raw) || []) { const m = /-(\d+)\.md$/.exec(p); if (m) rawBySeq.set(+m[1], p); }
+    let seq = 0;
+    const shown = evs.slice(-LOG_SHOW);
+    const skippedResults = evs.length - shown.length ? evs.slice(0, evs.length - shown.length).filter((e) => e.ev === 'result').length : 0;
+    seq = skippedResults;
+    for (const o of shown) {
+      if (o.ev === 'created' || o.ev === 'plan') { if (o.ev === 'plan') { /* ringkasan rencana sudah jadi gelembung sendiri */ } continue; }
+      const line = logLine(o);
+      if (!line) continue;
+      kids.push(el('div', { class: `cpmsg sys ${/Gagal|Error|limit|belum/i.test(line) ? 'warn' : ''}${o.ev === 'done' ? ' fin' : ''}`, text: `${hhmm(o.t)}  ${o.ev === 'done' ? '✓ ' : ''}${line}` }));
+      if (o.ev === 'result') {
+        seq++;
+        const raw = rawBySeq.get(seq);
+        if (raw && o.state !== 'limit') {
+          let t = '';
+          try { t = await fs.read(raw); } catch (_) { t = ''; }
+          if (t) kids.push(bubble('ai', t.length > 6000 ? t.slice(0, 6000) + '\n\n… (dipotong di tampilan, utuh ada di State/raw)' : t));
         }
-        return;
       }
-      const cond = await deviceOk();
-      if (cond) {
-        job.status = 'waiting_cond'; job.waitUntil = Date.now() + WAIT_COND_MS; job.error = 'Syarat belum terpenuhi: ' + cond;
-        await saveJob(job); await logEv(name, 'wait-cond', { why: cond });
-        armWake(job);
-        return;
-      }
-      const pick = RC.pickAccount(accounts, job.pool, Date.now(), skip);
-      if (pick.wait) {
-        job.status = 'waiting_limit'; job.waitUntil = pick.wait; await saveJob(job);
-        await logEv(name, 'wait-limit', { until: new Date(pick.wait).toISOString() });
-        armWake(job);
-        await notifyNow(`Semua akun limit`, `Proyek "${name}" dilanjutkan otomatis jam ${atShort(new Date(pick.wait).toISOString())}.`, name);
-        return;
-      }
-      if (pick.none) {
-        job.status = 'waiting_login'; job.error = 'Tidak ada akun di pool yang bisa dipakai (belum login atau gagal berulang).';
-        await saveJob(job); await logEv(name, 'no-account');
-        await notifyNow(`Proyek "${name}" berhenti`, 'Tidak ada akun yang bisa dipakai. Cek login akun.', name);
-        return;
-      }
-      const a = pick.account;
-      let tag = cur.kind === 'step' ? cur.step.id : cur.kind;
-      await logEv(name, 'pick', { tag, account: a.name, skip: [...skip].length });
-      const prompt = await promptFor(job, cur);
-      let uploads = [];
-      try { uploads = await attachmentsFor(job, cur); } catch (_) { uploads = []; }
-      if (cur.kind === 'step' && cur.index > 0 && !(await fs.list(jp(name, 'Out'))).some((f) => f.path === job.plan.steps[cur.index - 1].zip)) {
-        // zip tahap sebelumnya hilang (dihapus): tahap itu diulang
-        const prev = job.plan.steps[cur.index - 1];
-        job.steps[prev.id] = { status: 'pending', got: [] };
-        await logEv(name, 'zip-missing', { zip: prev.zip });
-        continue;
-      }
-      job.lastAccount = a.name; job.status = 'running'; job.current = tag;
-      await saveJob(job);
-      keepOn(true, `Mengerjakan ${tag} · ${shortName(a.name)}`);
-      await logEv(name, 'send', { tag, account: a.name, chars: prompt.length, attach: uploads.length });
-      renderList();
-
-      let res;
-      const t0 = Date.now();
-      let chain = null;
-      try { chain = await chainSpecFor(job, cur, a); } catch (_) { chain = null; }
-      try {
-        res = await G.bait({
-          accountId: a.id, url: CLAUDE_URL, mode: 'work', command: prompt, uploads,
-          expect: cur.kind === 'step' ? cur.step.zip : '', timeoutMs: cur.kind === 'step' ? STEP_TIMEOUT : PLAN_TIMEOUT,
-          ...(chain ? { chain } : {}),
-        });
-      } catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
-      res.ms = Date.now() - t0;
-      try {
-        // Jeda di luar sesi halaman: lagMulai = dari perintah dikirim sampai halaman mulai, lagHasil = dari halaman selesai sampai hasil diterima JS (detik)
-        const m = /t0=(\d+); t1=(\d+)/.exec(String(res.diag || ''));
-        if (m && !res.chain) { res.lagStart = Math.round((+m[1] - t0) / 1000); res.lagEnd = Math.round((Date.now() - +m[2]) / 1000); }
-      } catch (_) {}
-      if (res.chain) {
-        // Native menyelesaikan satu tahap atau lebih di latar belakang (JS beku saat layar mati). job.json sudah diperbarui native.
-        const ch = res.chain;
-        job = (await loadJob(name)) || job;
-        job.stats = job.stats || { runs: [], streak: {} }; job.stageFails = job.stageFails || {};
-        // Waktu beku (layar mati, menunggu JS bangun) bukan waktu kerja: tutup segmen di jam tahap terakhir, mulai lagi dari sekarang
-        try { RC.timerTick(job, ch.lastAt || Date.now()); if (job.timer && job.timer.mode) job.timer.since = Date.now(); } catch (_) {}
-        await logEv(name, 'native-chain', { steps: (ch.done || []).length, finished: !!ch.finished, why: ch.why || '' });
-        if (res.state === 'chain-handback') {
-          await saveJob(job);
-          if (ch.lastUrl) { try { await trimChats(run, a, ch.lastUrl, name, true); } catch (e) { await logEv(name, 'trim-err', { msg: String((e && e.message) || e).slice(0, 120) }); } }
-          if (run.cancel) break;
-          renderList();
-          continue;
-        }
-        // Hasil terakhir bukan tahap sukses (limit, gagal, zip tidak ada...): proses seperti biasa untuk tahap yang kini aktif
-        res.ms = ch.lastMs || res.ms;
-        const c2 = curStep(job);
-        if (!c2) { await saveJob(job); continue; }
-        cur = c2;
-        tag = cur.kind === 'step' ? cur.step.id : cur.kind;
-      }
-      if (res.error === 'cancel' || run.cancel) break;
-      if (res.error === 'busy') {
-        job.status = 'queued'; job.error = 'Sesi tersembunyi sedang dipakai proses lain. Coba lagi sebentar.';
-        await saveJob(job); return;
-      }
-      const verdict = await handleResult(job, cur, tag, a, res, skip, fails);
-      await saveJob(job);
-      if (res.state !== 'loggedout') { const tt = Date.now(); try { await trimChats(run, a, res.url, name, true); } catch (e) { await logEv(name, 'trim-err', { msg: String((e && e.message) || e).slice(0, 120) }); } await logEv(name, 'trim', { account: a.name, ms: Date.now() - tt }); }
-      if (verdict === 'stop') { renderList(); return; }
     }
-    if (run.cancel) {
-      job = (await loadJob(name)) || job;
-      job.status = 'cancelled'; job.error = ''; await saveJob(job); await logEv(name, 'cancelled');
+    const finished = !!(job && (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled'));
+    if (job && job.status === 'done' && !shown.some((o) => o.ev === 'done')) {
+      // Proyek lama tanpa catatan "done": tetap tampilkan keterangan selesai
+      const lastT = evs.length ? evs[evs.length - 1].t : Date.now();
+      kids.push(el('div', { class: 'cpmsg sys fin', text: `${hhmm(lastT)}  ✓ Proyek selesai.` }));
     }
+    if (running() && !finished) {
+      waitEl = el('div', { class: 'cpmsg ai wait', text: `Bekerja${job && job.lastAccount ? ' di ' + shortName(job.lastAccount) : ''}...` });
+      kids.push(waitEl);
+      liveBusy = false; liveSig = '';
+      setTimeout(liveUpdate, 0);   // isi langsung begitu gelembung terpasang, tanpa menunggu tick berikutnya
+    } else waitEl = null;
+    if (!kids.length) kids.push(el('div', { class: 'cmempty', text: (job && RC.typeInfo(job.type) ? RC.typeInfo(job.type).hint + '\n' : 'Tulis brief proyek di kolom chat bawah, lalu ➤.\n') + 'Setelah itu ketuk ▶ untuk mulai.' }));
+    return kids;
   }
 
-  // Teks terbaik dari satu hasil: balasan akhir kalau selesai, kalau tidak salinan parsial terakhir
-  function bestText(res) {
-    const p = String(res.partial || '');
-    if (res.state === 'limit') return p;   // pada limit, "text" adalah tulisan banner, bukan balasan Claude
-    const t = /^why:/.test(String(res.text || '')) ? '' : String(res.text || '');
-    return t.length >= p.length ? t : p;
-  }
-
-  // ---------- Pengukuran jatah ----------
-  // Hitung tahap yang selesai berturut-turut oleh satu akun. Saat akun itu kena limit, satu "putaran" dicatat: itulah ukuran jatah akun.
-  function countDone(job, a) { job.stats.streak[a.id] = (job.stats.streak[a.id] || 0) + 1; }
-  function endRun(job, a) {
-    const done = job.stats.streak[a.id] || 0;
-    job.stats.streak[a.id] = 0;
-    job.stats.runs.push({ acc: a.id, done, limited: true, at: Date.now() });
-    if (job.stats.runs.length > 30) job.stats.runs.shift();
-    return done;
-  }
-
-  // Pindahkan zip hasil dari _incoming ke Out/<zip tahap>. Hanya yang benar-benar zip (awalan PK) dan tidak kosong yang diterima.
-  const ZIP_WARN = 24 * 1024 * 1024;
-  async function takeZip(job, step, res) {
-    const dl = (Array.isArray(res.downloads) ? res.downloads : []).filter((d) => d && d.zip && d.size > 100);
-    if (!dl.length) return false;
-    const base = step.zip.replace(/\.zip$/i, '').toLowerCase();
-    const pick = dl.filter((d) => String(d.name || '').toLowerCase().includes(base)).pop() || dl[dl.length - 1];
-    await g().projMove({ from: pick.path, to: jp(job.name, 'Out/' + step.zip) });
-    for (const d of dl) if (d !== pick) await fs.del(d.path).catch(() => {});
-    await logEv(job.name, 'zip', { zip: step.zip, from: pick.name, size: pick.size });
-    job.lastZipSize = pick.size || 0;
-    // Jenis Doc, tahap terakhir: zip hasil akhir hanya boleh berisi laporan.docx (atau <lampiran>-format.docx). Jaring pengaman kalau Claude tetap memasukkan file kerja.
-    try { const slim = await slimFinalDoc(job, step); if (slim) job.lastZipSize = slim; } catch (e) { await logEv(job.name, 'slim-err', { msg: String((e && e.message) || e) }); }
-    return true;
-  }
-
-  // Sisakan hanya file hasil akhir di zip tahap terakhir (jenis Doc). Zip asli tidak disentuh kalau file akhirnya tidak ditemukan atau ada kegagalan.
-  // Mengembalikan ukuran zip baru (byte), atau 0 kalau tidak ada yang diubah.
-  async function slimFinalDoc(job, step) {
-    if (job.type !== 'doc' || !job.plan || !job.plan.steps.length) return 0;
-    if (job.plan.steps[job.plan.steps.length - 1] !== step && job.plan.steps[job.plan.steps.length - 1].zip !== step.zip) return 0;
-    const path = jp(job.name, 'Out/' + step.zip);
-    const r = await g().projRead({ path, b64: true });
-    if (!r || !r.exists || !r.content || r.size > 30 * 1024 * 1024) return 0;
-    const bin = atob(r.content);
-    const u8 = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-    const brief = (await fs.read(jp(job.name, 'In/brief.md'))) || '';
-    const re = RC.finalDocRe(brief);
-    const res = RC.slimZip(u8, (n) => re.test(n));
-    if (!res) { await logEv(job.name, 'slim-skip', { zip: step.zip }); return 0; }   // tidak ada file akhir, atau zip sudah bersih
-    // Tulis ke berkas sementara dulu, baru menimpa zip asli (kalau gagal di tengah, zip asli tetap utuh)
-    const tmp = path + '.slim';
-    const CH = 3 * 128 * 1024;   // kelipatan 3 byte supaya base64 tiap potongan tidak berpadding
+  // Kemajuan langsung: salinan balasan Claude yang sedang mengalir di sesi tersembunyi + fase + lama. Hanya mengubah teks satu gelembung.
+  const FASE = { 'tunggu-composer': 'membuka chat', siap: 'siap', loginHelp: 'menyambung', unggah: 'mengunggah lampiran', kirim: 'mengirim prompt', kerja: 'Claude menulis', unduh: 'mengunduh zip', data: 'mengambil data chat' };
+  async function liveUpdate() {
+    if (liveBusy || !waitEl || !running() || !shown(page) || (job && (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled'))) return;
+    const G = (typeof P !== 'undefined' && P.GeckoBrowser) || null;
+    if (!G || !G.workLive) return;
+    liveBusy = true;
     try {
-      for (let off = 0; off < res.data.length; off += CH) {
-        const buf = res.data.subarray(off, off + CH);
-        let b = '';
-        for (let i = 0; i < buf.length; i += 0x8000) b += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-        await fs.writeB64(tmp, btoa(b), off > 0);
-      }
-      await g().projMove({ from: tmp, to: path });
-    } catch (e) { await fs.del(tmp).catch(() => {}); throw e; }
-    await logEv(job.name, 'zip-slim', { zip: step.zip, kept: res.kept, dropped: res.dropped.length, size: res.data.length });
-    return res.data.length;
+      const r = await G.workLive();
+      if (!waitEl || !r || !r.active) return;
+      const f = String(r.fase || '').split(':')[0];
+      const head = `Bekerja${job && job.lastAccount ? ' di ' + shortName(job.lastAccount) : ''} · ${FASE[f] || f || 'memulai'} · ${RC.fmtDur((r.detik || 0) * 1000)}`;
+      const body = String(r.partial || '');
+      const sig = head + '|' + body.length;
+      if (sig === liveSig) return;
+      liveSig = sig;
+      // Ujung balasan saja (maks 1500 karakter) supaya gelembung tetap ringan
+      const tail = body.length > 1500 ? '…' + body.slice(-1500) : body;
+      waitEl.textContent = head + (tail ? '\n\n' + tail : '');
+      waitEl.classList.toggle('live', !!tail);
+      const stick = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 160;
+      if (stick) msgsEl.scrollTop = msgsEl.scrollHeight;
+    } catch (_) { /* abaikan */ } finally { liveBusy = false; }
   }
 
-  // Memproses hasil satu percobaan. Mengembalikan 'stop' kalau job harus berhenti, selain itu lanjut ke putaran berikutnya.
-  async function handleResult(job, cur, tag, a, res, skip, fails) {
-    const name = job.name;
-    const state = res.state || 'fail';
-    const text = bestText(res);
-    const why = typeof baitWhy === 'function' ? baitWhy(res.text) : '';
-
-    // Timer: lama percobaan ini ditambahkan ke tahap (atau ke rencana)
-    if (cur.kind === 'step') { const s0 = job.steps[cur.step.id] = job.steps[cur.step.id] || { status: 'pending', got: [] }; s0.ms = (s0.ms || 0) + (res.ms || 0); }
-    else job.planMs = (job.planMs || 0) + (res.ms || 0);
-
-    // Simpan jejak mentah (balasan + data percakapan) untuk diperiksa. Yang lama dibuang.
-    job.seq = (job.seq || 0) + 1;
-    job.raw = job.raw || [];
-    if (text) { await fs.write(jp(name, `State/raw/${tag}-${job.seq}.md`), text); job.raw.push(`State/raw/${tag}-${job.seq}.md`); }
-    if (res.data) { await fs.write(jp(name, `State/raw/${tag}-${job.seq}.json`), res.data); job.raw.push(`State/raw/${tag}-${job.seq}.json`); }
-    while (job.raw.length > RAW_KEEP * 2) await fs.del(jp(name, job.raw.shift())).catch(() => {});
-    await logEv(name, 'result', { tag, account: a.name, ms: res.ms || 0, lagMulai: res.lagStart, lagHasil: res.lagEnd, state, sent: !!res.sent, chars: text.length, dl: (res.downloads || []).length, timedOut: !!res.timedOut, why, cards: String(res.cards || '').slice(0, 300), diag: String(res.diag || '').slice(0, 1400) });
-
-    if (state === 'loggedout') {
-      skip.add(a.id);
-      if (typeof noteCheck === 'function') noteCheck(a, 'loggedout', Date.now());
-      return 'next';
-    }
-    if (state === 'limit') { markLimit(a, res.text, res.url); endRun(job, a); }
-    if (state === 'fail' && /^why:challenge/.test(String(res.text || ''))) skip.add(a.id);
-
-    // Lampiran gagal terpasang: bukan salah akun. Dua kali berturut-turut -> jalur manual (user pilih file sekali).
-    if (res.upload) {
-      job.uploadFails = (job.uploadFails || 0) + 1;
-      if (job.uploadFails >= 2) return manual(job, cur, a, 'Lampiran otomatis gagal: ' + String(res.upload).slice(0, 160));
-      return 'next';
-    }
-    job.uploadFails = 0;
-
-    // Gagal tanpa hasil apa pun dan tanpa prompt terkirim (halaman tidak siap dsb.)
-    if (state === 'fail' && !text && !res.sent) {
-      const n = (fails.get(a.id) || 0) + 1;
-      fails.set(a.id, n);
-      if (n >= MAX_FAILS) skip.add(a.id);
-      job.tries = job.tries || {};
-      job.tries[tag + ':fail'] = (job.tries[tag + ':fail'] || 0) + 1;
-      if (job.tries[tag + ':fail'] >= MAX_TRIES * 3) return fail(job, `Chat tidak terkirim ${MAX_TRIES * 3}x di ${tag}: ${why || 'tidak diketahui'}`);
-      // Chat yang tidak terkirim bukan tanda akun rusak (tahap belum jalan, jatah akun tidak terbuang): beri jeda singkat lalu coba lagi
-      if (!skip.has(a.id)) {
-        await logEv(name, 'send-retry', { tag, account: a.name, n, max: MAX_FAILS, why });
-        await new Promise((r) => setTimeout(r, Math.min(12000, 4000 * n)));
-      }
-      return 'next';
-    }
-    fails.delete(a.id);
-
-    const counted = state !== 'limit';
-
-    // ---- Rencana ----
-    if (cur.kind === 'plan') {
-      const r = RC.parsePlan(text, maxStagesFor(job));
-      if (r.ok) {
-        job.plan = r.plan; job.steps = {};
-        for (const s of r.plan.steps) job.steps[s.id] = { status: 'pending', got: [] };
-        await fs.write(jp(name, 'State/plan.json'), JSON.stringify(r.plan, null, 1));
-        await writeProgress(job);
-        await logEv(name, 'plan', { steps: r.plan.steps.length });
-        return 'next';
-      }
-      if (counted) {
-        job.tries = job.tries || {};
-        job.tries.plan = (job.tries.plan || 0) + 1;
-        job.error = 'Rencana belum valid: ' + r.err;
-        await logEv(name, 'plan-bad', { err: r.err, try: job.tries.plan, head: text.slice(0, 140), tail: text.slice(-100) });
-        if (job.tries.plan >= MAX_TRIES) return fail(job, 'Rencana gagal dibuat ' + MAX_TRIES + 'x: ' + r.err);
-      }
-      return 'next';
-    }
-
-    // ---- Pecah tahap ----
-    if (cur.kind === 'split') {
-      const r = RC.applySplit(job.plan, cur.index, text, maxStagesFor(job));
-      if (r.ok) {
-        const old = job.steps; const steps = {};
-        r.plan.steps.forEach((s, i) => { const prev = i < cur.index ? old['s' + (i + 1)] : null; steps[s.id] = prev || { status: 'pending', got: [] }; });
-        job.plan = r.plan; job.steps = steps; job.split = null; job.stageFails = {}; job.tries = {};
-        await fs.write(jp(name, 'State/plan.json'), JSON.stringify(r.plan, null, 1));
-        await writeProgress(job);
-        await logEv(name, 'split-ok', { steps: r.plan.steps.length });
-        return 'next';
-      }
-      job.tries = job.tries || {};
-      job.tries.split = (job.tries.split || 0) + (counted ? 1 : 0);
-      job.error = 'Pecahan belum valid: ' + r.err;
-      if (job.tries.split >= MAX_TRIES) { job.split = null; return fail(job, 'Tahap gagal dipecah: ' + r.err); }
-      return 'next';
-    }
-
-    // ---- Tahap: berhasil kalau zip hasil sudah diunduh ----
-    const st = job.steps[cur.step.id] = job.steps[cur.step.id] || { status: 'pending', got: [] };
-    let got = false;
-    try { got = await takeZip(job, cur.step, res); } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
-    // Balasan selesai tapi zip belum terunduh: coba ambil lagi dari chat yang sama (tanpa kirim ulang prompt, jatah akun tidak terbuang)
-    if (!got && (state === 'done' || state === 'paused') && !res.nativeCollect && CHAT_RE.test(res.url || '')) {
-      try {
-        const r2 = await g().bait({ accountId: a.id, url: res.url, mode: 'collect', expect: cur.step.zip, timeoutMs: 120000 });
-        await logEv(name, 'collect', { tag, state: r2.state, dl: (r2.downloads || []).length, cards: String(r2.cards || '').slice(0, 400) });
-        got = await takeZip(job, cur.step, r2);
-        if (!got && r2.cards) res.cards = r2.cards;
-      } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
-    }
-    if (got) {
-      st.status = 'done'; st.doneAt = Date.now(); st.accountId = a.id;
-      const note = RC.extractState(text);
-      if (note) st.note = note;
-      job.stageFails[cur.step.id] = [];
-      countDone(job, a);
-      await writeProgress(job);
-      await logEv(name, 'step-done', { tag, account: a.name, ms: st.ms || 0 });
-      // Zip besar: hanya peringatan (jangan menghentikan proyek di tengah jalan)
-      if ((job.lastZipSize || 0) > ZIP_WARN) {
-        await logEv(name, 'zip-big', { tag, size: job.lastZipSize });
-        toast(`Zip ${cur.step.zip} ${Math.round(job.lastZipSize / 1048576)} MB, mendekati batas 30 MB unggah. Proyek tetap lanjut.`, 6000);
-      }
-      return 'next';
-    }
-
-    // Tidak ada zip. Kalau prompt sudah terkirim, ini tahap yang gagal di akun ini (jatah terbuang).
-    // Limit bukan kegagalan tahap (akun kehabisan jatah di tengah jalan), jadi tidak dihitung sebagai kesempatan.
-    if (res.sent && state !== 'limit') {
-      const list = job.stageFails[cur.step.id] = job.stageFails[cur.step.id] || [];
-      list.push(a.id);
-      await logEv(name, 'stage-fail', { tag, account: a.name, n: list.length, state });
-      // Tiga kesempatan: baru dianggap gagal kalau 3 percobaan tidak menghasilkan zip tahap. Percobaan 2 dan 3 membawa petunjuk "cari solusi dulu".
-      if (RC.shouldStopStage(list, MAX_TRIES)) {
-        job.split = { index: cur.index, why: `${tag} tidak menghasilkan zip setelah ${MAX_TRIES} kesempatan (${state})`, go: false };
-        return fail(job, `Tahap ${tag} tidak menghasilkan zip setelah ${MAX_TRIES} kesempatan. Saran: ketuk "✂ Pecah tahap" agar tahap ini dibagi lebih kecil.`);
-      }
-    }
-    if (state !== 'limit') {
-      job.tries = job.tries || {};
-      job.tries[tag] = (job.tries[tag] || 0) + 1;
-      job.tryWhy = job.tryWhy || {};
-      job.tryWhy[tag] = String(res.cards || '').slice(0, 120) || (state === 'done' ? 'balasan selesai tanpa zip' : state);
-      job.error = `Tahap ${tag} selesai dijawab tapi zip tidak terunduh${res.cards ? ' (' + String(res.cards).slice(0, 120) + ')' : ''}`;
-      await logEv(name, 'no-zip', { tag, try: job.tries[tag] });
-      if (job.tries[tag] >= MAX_TRIES) return fail(job, `Tahap ${tag}: zip tidak terunduh ${MAX_TRIES}x. ${job.error}`);
-    }
-    return 'next';
+  async function renderMsgs(force) {
+    if (!msgsEl) return;
+    if (force) timeline = '';
+    if (!rready()) { msgsEl.replaceChildren(el('div', { class: 'cmempty', text: 'Fitur estafet hanya jalan di APK terbaru.' })); return; }
+    if (!curName) { timeline = ''; msgsEl.replaceChildren(el('div', { class: 'cmempty', text: 'Pilih proyek dari daftar proyek.' })); return; }
+    let kids = null;
+    try { kids = await buildTimeline(); } catch (_) { return; }
+    if (!kids) return;
+    const stick = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 120;
+    msgsEl.replaceChildren(...kids);
+    timeline = pendingMark;
+    if (stick) msgsEl.scrollTop = msgsEl.scrollHeight;
   }
 
-  async function fail(job, msg) {
-    job.status = 'failed'; job.error = msg;
-    await logEv(job.name, 'failed', { msg });
-    await notifyNow(`Proyek "${job.name}" gagal`, msg, job.name);
-    return 'stop';
+  // ---------- Kepala: judul proyek, tombol aksi, progres ----------
+  function syncJob() {
+    const jobs = (R() && R().getJobs && R().getJobs()) || [];
+    job = jobs.find((j) => j.name === curName) || null;
+    return jobs;
   }
 
-  // Jalur manual: lampiran otomatis gagal. Browser aplikasi dibuka di chat baru, lampiran sudah disiapkan: user cukup ketuk "+" lalu pilih
-  // "Tambah file" (apa pun yang dipilih, aplikasi menjawab pemilih file dengan zip tahap sebelumnya), kirim prompt (sudah disalin), tunggu selesai,
-  // lalu ketuk "Ambil hasil" di kartu proyek.
-  async function manual(job, cur, a, why) {
-    job.status = 'waiting_manual'; job.error = why;
-    job.manual = { tag: cur.kind === 'step' ? cur.step.id : cur.kind, accountId: a.id };
-    await logEv(job.name, 'manual', { why });
-    try {
-      const prompt = await promptFor(job, cur);
-      const up = await attachmentsFor(job, cur);
-      await g().setUploads({ uploads: up });
-      await openAccount(a, prompt, CLAUDE_URL, false);
-    } catch (e) { await logEv(job.name, 'manual-err', { msg: String((e && e.message) || e) }); }
-    await notifyNow(`Proyek "${job.name}" butuh bantuan`, 'Lampiran otomatis gagal. Ikuti langkah di browser aplikasi.', job.name);
-    return 'stop';
+  // Tulis teks hanya kalau berubah: menulis teks yang sama tetap memaksa hitung ulang tata letak
+  const setText = (e, t) => { if (e.textContent !== t) e.textContent = t; };
+
+  let splitB = null;
+  let revB = null;   // tombol ✎ Revisi (panel samping, di antara Output file dan List akun)
+  function renderHead() {
+    if (!titleEl) return;
+    syncJob();
+    setText(titleEl, curName || '');
+    const run = running();
+    const has = !!job;
+    actBtn.disabled = !has || (!run && job.status === 'done');
+    setText(actBtn, run ? '■' : '▶');
+    actBtn.setAttribute('aria-label', run ? 'Batalkan proyek' : 'Mulai / lanjutkan proyek');
+    actBtn.classList.toggle('stop', run);
+    moreBtn.disabled = !has;
+    if (splitB) { const ok = !!(job && job.plan && job.status === 'failed' && !run); splitB.disabled = !ok; splitB.classList.toggle('on', ok); }
+    // Revisi: hanya proyek SELESAI jenis Claudex S / Doc / vid, dan hanya saat tidak berjalan
+    if (revB) { const ok = !!(job && job.plan && job.status === 'done' && !run && RC.canRevise(job.type)); revB.disabled = !ok; revB.classList.toggle('on', ok); revB.hidden = !(job && RC.canRevise(job.type)); }
+    const locked = !!(job && job.plan);
+    inputEl.disabled = locked;
+    inputEl.placeholder = locked ? 'rencana sudah dibuat' : job && job.type === 'doc' ? 'catatan tambahan (opsional)' : job && job.type === 'shiro' ? 'kolom chat (deskripsi video)' : job && RC.isBaseType(job.type) ? 'kolom chat (permintaan)' : 'kolom chat (brief proyek)';
+    sendBtn.disabled = locked;
+    // Jenis Doc memakai template, jadi kolom ketik dan tombol kirim (➤) disembunyikan
+    { const hide = !!(job && job.type === 'doc'); if (cbarEl && (cbarEl.style.display === 'none') !== hide) cbarEl.style.display = hide ? 'none' : ''; }
+    const total = job && job.plan ? job.plan.steps.length : 0;
+    const done = job && job.plan ? job.plan.steps.filter((s) => (job.steps[s.id] || {}).status === 'done').length : 0;
+    { const w = `${total ? Math.round((done / total) * 100) : 0}%`; if (barEl.firstChild.style.width !== w) barEl.firstChild.style.width = w; }
+    const tv = job ? RC.timerView(job, Date.now()) : null;
+    setText(stEl, job ? `${R().statusText(job)}${total ? ` · langkah ${done}/${total}` : ''}${tv ? ` · ⏱ ${RC.fmtDur(tv.total)}` : ''}` : (rready() ? '' : 'Butuh APK terbaru'));
   }
 
-  // Ambil zip dari chat terakhir di browser aplikasi (setelah jalur manual selesai)
-  async function collectManual(name) {
-    if (running) { toast('Ada proyek yang sedang berjalan.'); return; }
-    const job = await loadJob(name);
-    if (!job || !job.plan) { toast('Rencana belum ada.'); return; }
-    const cur = curStep(job);
-    if (!cur || cur.kind !== 'step') { toast('Tidak ada tahap yang menunggu.'); return; }
-    let url = '';
-    try { url = (await g().lastChatUrl()).url || ''; } catch (_) {}
-    if (!CHAT_RE.test(url)) { toast('Belum ada chat yang terbaca. Buka dulu chat tahap ini di browser aplikasi.', 6000); return; }
-    const acc = accounts.find((x) => x.id === (job.manual && job.manual.accountId)) || accounts[0];
-    checking = true;
-    let res;
-    try { res = await g().bait({ accountId: acc.id, url, mode: 'collect', expect: cur.step.zip, timeoutMs: 120000 }); }
-    catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
-    finally { checking = false; }
-    let ok = false;
-    try { ok = await takeZip(job, cur.step, res); } catch (_) {}
-    if (ok) {
-      job.steps[cur.step.id] = { status: 'done', got: [], doneAt: Date.now(), accountId: acc.id, ms: (job.steps[cur.step.id] || {}).ms || 0 };
-      job.status = 'queued'; job.error = ''; job.manual = null; job.stageFails = {};
-      await writeProgress(job); await saveJob(job); await logEv(name, 'step-done', { tag: cur.step.id, account: acc.name, via: 'manual' });
-      toast('Zip diambil. Ketuk Lanjut untuk tahap berikutnya.', 6000);
-    } else toast('Zip belum terunduh: ' + ((typeof baitWhy === 'function' && baitWhy(res.text)) || res.state || ''), 8000);
-    await refreshJobs();
+  async function onAct() {
+    const r = R();
+    if (!r || !job) return;
+    if (running()) r.cancelRun(); else { await flushForm(); r.runJob(job.name); }
+    setTimeout(refreshAll, 400);
   }
 
-  // Jendela pemberitahuan: pesan penting yang tidak boleh terlewat (toast bisa hilang sebelum terbaca)
-  function notice(title, msg) {
-    const m = modal(
-      el('b', { text: title }),
-      el('div', { class: 'hint2', style: 'white-space:pre-wrap;font-size:13px;line-height:1.5', text: msg }),
-      el('div', { class: 'rbtns' }, el('button', { type: 'button', class: 'btn sm rb', text: 'Mengerti', onclick: () => m.remove() })),
+  // Revisi: kotak isian permintaan revisi. Kirim = tambah satu tahap revisi di ujung rencana, lalu proyek berjalan lagi dari zip hasil akhir.
+  function onRevise() {
+    const r = R();
+    if (!r || !job || !curName) { toast('Pilih proyek dulu.'); return; }
+    if (!RC.canRevise(job.type)) { toast('Revisi hanya ada di Claudex S, Claudex Doc, dan Claudex vid.', 5000); return; }
+    if (job.status !== 'done') { toast('Revisi bisa diminta setelah proyek selesai.', 5000); return; }
+    const name = curName;
+    const ta = el('textarea', { class: 'cinput revta', rows: '6', maxlength: String(RC.REVISION_MAX), placeholder: job.type === 'doc' ? 'Tulis revisinya, mis. ganti judul BAB II, tambah 2 referensi, ubah margin kiri jadi 4 cm' : job.type === 'shiro' ? 'Tulis revisinya, mis. ubah narasi scene 3, kamera lebih dekat, tambah subtitle' : 'Tulis revisinya, mis. file mana yang diubah dan bagaimana', 'aria-label': 'Isi revisi' });
+    const cnt = el('div', { class: 'hint2', text: `0/${RC.REVISION_MAX}` });
+    ta.addEventListener('input', () => { cnt.textContent = `${ta.value.length}/${RC.REVISION_MAX}`; });
+    const go = el('button', { type: 'button', class: 'btn sm rb', text: '➤ Kirim revisi' });
+    const m = r.modal(
+      el('b', { text: `Revisi: ${name}` }),
+      el('div', { class: 'hint2', text: 'Revisi dikerjakan dari hasil akhir yang sudah ada. Yang tidak kamu sebut tidak diubah.' }),
+      ta, cnt,
+      el('div', { class: 'rbtns' }, go, el('button', { type: 'button', class: 'btn-g rb', text: 'Batal', onclick: () => m.remove() })),
     );
-    return m;
+    go.onclick = async () => {
+      const t = ta.value.trim();
+      if (t.length < 5) { toast('Tulis dulu apa yang mau direvisi.'); return; }
+      go.disabled = true;
+      m.remove();
+      try { await r.addRevision(name, t); } catch (e) { toast('Revisi gagal: ' + ((e && e.message) || e), 7000); }
+      setTimeout(refreshAll, 300);
+    };
+    setTimeout(() => { try { ta.focus(); } catch (_) {} }, 50);
   }
 
-  // Pecah tahap yang gagal menjadi tahap lebih kecil (satu balasan teks berisi JSON), lalu lanjut seperti biasa.
-  // Bisa dipakai untuk tahap gagal karena sebab apa pun (bukan hanya "gagal di 2 akun"): yang dipecah adalah tahap pertama yang belum selesai.
-  async function splitStage(name) {
-    if (running) { notice('Proyek sedang berjalan', 'Tahap hanya bisa dipecah saat proyek berhenti. Ketuk ■ dulu, lalu ketuk ✂ Pecah tahap lagi.'); return; }
-    const job = await loadJob(name);
-    if (!job) { notice('Proyek tidak ditemukan', 'File job.json proyek ini tidak terbaca.'); return; }
-    if (!job.plan) { notice('Belum ada rencana', 'Tahap baru bisa dipecah setelah rencana dibuat. Ketuk ▶ untuk membuat rencana lebih dulu.'); return; }
-    if (job.status !== 'failed') { notice('Tidak ada tahap gagal', `Status proyek sekarang: ${statusText(job)}. Pecah tahap hanya dipakai setelah proyek berhenti dengan status Gagal.`); return; }
-    if (!job.split) {
-      const i = job.plan.steps.findIndex((s) => (job.steps[s.id] || {}).status !== 'done');
-      if (i < 0) { notice('Semua tahap sudah selesai', 'Tidak ada tahap yang perlu dipecah.'); return; }
-      job.split = { index: i, why: job.error || `tahap ${job.plan.steps[i].id} gagal`, go: false };
-    }
-    { const L = limitsOf(job); if (L && job.plan.steps.length >= L.maxSteps) { notice('Batas Claudex', `Claudex maksimal ${L.maxSteps} tahap, tahap tidak bisa dipecah lagi. Pakai Claudex S (premium, Control > Premium) atau ulangi tahap ini dengan ▶.`); return; } }
-    if (job.plan.steps.length >= maxStages()) {
-      // Batas tahap tercapai: naikkan sedikit otomatis (maksimal batas keras), jangan berhenti diam-diam
-      const next = RC.clampSteps(maxStages() + 3);
-      if (next <= maxStages()) { notice('Batas tahap tercapai', `Proyek sudah ${job.plan.steps.length} tahap, batas maksimal ${maxStages()} sudah tidak bisa dinaikkan lagi. Tunggu limit reset, pakai akun berbayar, atau ulangi tahap ini dengan ▶.`); return; }
-      if (typeof settings !== 'undefined') { settings.maxStages = next; if (typeof saveSettings === 'function') saveSettings(); }
-      toast(`Batas tahap dinaikkan jadi ${next} supaya tahap bisa dipecah.`, 5000);
-    }
-    const idx = job.split.index;
-    job.split.go = true; job.status = 'queued'; job.error = ''; job.stageFails = {}; job.tries = Object.assign({}, job.tries, { split: 0 });
-    await saveJob(job);
-    await logEv(name, 'split-start', { index: idx, tag: job.plan.steps[idx] ? job.plan.steps[idx].id : '' });
-    toast(`Memecah tahap ${job.plan.steps[idx] ? job.plan.steps[idx].id : idx + 1}...`, 4000);
-    await refreshJobs();
-    await runJob(name);
+  function onMore() {
+    const r = R();
+    if (!r) return;
+    const m = r.modal(
+      el('b', { text: curName ? `Proyek: ${curName}` : 'Menu estafet' }),
+      el('div', { class: 'rbtns' },
+        el('button', { type: 'button', class: 'btn sm rb', text: '+ Proyek baru', onclick: () => { m.remove(); newProject(); } }),
+      ),
+      ...(curName ? [el('div', { class: 'rbtns' },
+        el('button', { type: 'button', class: 'btn-g rb', text: '📄 Log', onclick: () => { m.remove(); r.showLog(curName); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin log', onclick: () => { m.remove(); r.copyLogText(curName); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: '🗑 Hapus', onclick: async () => { m.remove(); const n = curName; await r.deleteProject(n); const still = (r.getJobs() || []).some((j) => j.name === n); if (!still) closeChat(false); } }),
+      )] : []),
+      el('div', { class: 'rbtns' },
+        el('button', { type: 'button', class: 'btn-g rb', text: '⚙ Pengaturan', onclick: () => { m.remove(); r.settingsForm(); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => m.remove() }),
+      ),
+    );
   }
 
-  // Revisi: tambah satu tahap di ujung rencana proyek yang sudah SELESAI (Claudex S, Doc, vid). Tahap itu melampirkan zip hasil akhir sebelumnya,
-  // mengerjakan permintaan revisi, dan menghasilkan zip hasil akhir baru. Hasil akhir lama tetap ada sampai tahap revisi berhasil.
-  // Mengembalikan true kalau tahap revisi ditambahkan (dan proyek mulai berjalan).
-  async function addRevision(name, text) {
-    if (running) { notice('Proyek sedang berjalan', 'Revisi hanya bisa diminta setelah proyek selesai dan berhenti.'); return false; }
-    const job = await loadJob(name);
-    if (!job) { notice('Proyek tidak ditemukan', 'File job.json proyek ini tidak terbaca.'); return false; }
-    if (!RC.canRevise(job.type)) { notice('Revisi tidak tersedia', 'Revisi hanya ada di proyek Claudex S, Claudex Doc, dan Claudex vid.'); return false; }
-    if (premiumLocked(job.type)) { notice('Paket belum aktif', 'Jenis proyek ini belum ada di paketmu. Aktifkan kodenya di Control > Premium dulu.'); return false; }
-    if (job.status !== 'done' || !job.plan || !job.plan.steps.length) { notice('Proyek belum selesai', `Status proyek sekarang: ${statusText(job)}. Revisi diminta setelah proyek selesai.`); return false; }
-    const t = String(text || '').trim();
-    if (t.length < 5) { toast('Tulis dulu apa yang mau direvisi.'); return false; }
-    const prev = job.plan.steps[job.plan.steps.length - 1];
-    const outs = await fs.list(jp(name, 'Out'));
-    if (!outs.some((f) => f.path === prev.zip)) { notice('Hasil akhir tidak ditemukan', `File ${prev.zip} sudah tidak ada di Output file proyek ini, jadi tidak ada yang bisa direvisi. Buat proyek baru atau pulihkan file itu lebih dulu.`); return false; }
-    const rn = job.plan.steps.filter((x) => x.revision).length + 1;
-    const step = RC.revisionStep(job.type, job.plan.steps.length, t, rn);
-    job.plan.steps.push(step);
-    job.status = 'queued'; job.error = ''; job.waitUntil = 0; job.stageFails = {};
-    await saveJob(job);
-    await writeProgress(job);
-    await logEv(name, 'revision', { n: rn, tag: step.id, chars: t.length });
-    toast(`Revisi ${rn} ditambahkan. Memulai...`, 4000);
-    await refreshJobs();
-    await runJob(name);
+  // ---------- Kotak ketik: brief proyek ----------
+  // Brief disimpan di In/brief.md. Teks berikutnya (sebelum rencana dibuat) ditambahkan di bawahnya.
+  async function onSend() {
+    const t = inputEl.value.trim();
+    if (!t) return;
+    if (!rready()) { toast('Butuh APK versi terbaru (fitur estafet belum ada di APK ini).'); return; }
+    if (!curName || !job) { toast('Pilih proyek dulu.'); return; }
+    if (job.plan) { toast('Rencana sudah dibuat, brief tidak bisa diubah lagi.'); return; }
+    if (running()) { toast('Proyek sedang berjalan.'); return; }
+    const fs = R().fs;
+    const old = ((await fs.read(jp('In/brief.md'))) || '').trim();
+    { const L = RC.limitsFor(job.type);
+      if (L && (old ? old.length + 2 : 0) + t.length > L.maxBrief) { toast(`Brief maks ${L.maxBrief} karakter di Claudex (sekarang ${(old ? old.length + 2 : 0) + t.length}). Persingkat atau pakai Claudex S.`, 6000); return; } }
+    await fs.write(jp('In/brief.md'), old ? old + '\n\n' + t : t);
+    inputEl.value = '';
+    autosize();
+    await renderMsgs(true);
+    toast('Brief disimpan. Ketuk ▶ untuk memulai.', 5000);
+  }
+
+  // Template Doc: simpan pilihan ke job.form dan susun ulang In/brief.md. Ditunda 0,6 detik supaya tidak menulis tiap ketukan; flushForm() menuntaskan segera (dipanggil sebelum ▶).
+  let formT = null, formPending = null;
+  async function writeForm(name, form) {
+    try {
+      const cur = await R().loadJob(name);
+      if (!cur || cur.plan || cur.type !== 'doc') return;
+      cur.form = form;
+      await R().saveJob(cur);
+      await R().fs.write(`${name}/In/brief.md`, RC.buildDocBrief(form));
+    } catch (_) { /* disimpan lagi pada ketikan berikutnya */ }
+  }
+  function saveForm(form) {
+    formPending = { name: curName, form };
+    clearTimeout(formT);
+    formT = setTimeout(() => { const p = formPending; formPending = null; if (p) writeForm(p.name, p.form); }, 600);
+  }
+  async function flushForm() {
+    clearTimeout(formT);
+    const p = formPending; formPending = null;
+    if (p) await writeForm(p.name, p.form);
+  }
+
+  function autosize() {
+    if (!inputEl) return;
+    inputEl.style.height = 'auto';
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 120) + 'px';
+  }
+
+  // ---------- Panel kanan: file ----------
+  async function refreshFiles() {
+    inFiles = []; outFiles = [];
+    if (curName && rready()) {
+      try {
+        const fs = R().fs;
+        inFiles = (await fs.list(jp('In'))).filter((f) => f.path !== 'brief.md');
+        outFiles = await fs.list(jp('Out'));
+      } catch (_) {}
+    }
+    renderFiles();
+  }
+
+  function fileRow(f, kind) {
+    const kids = [el('span', { class: 'cfname', text: f.path, title: f.path })];
+    kids.push(el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': 'Hapus', onclick: () => delFile(kind, f.path) }));
+    return el('div', { class: 'cfile' }, ...kids);
+  }
+
+  function renderFiles() {
+    const none = (t) => [el('div', { class: 'cfnone', text: t })];
+    if (inEl) inEl.replaceChildren(...(inFiles.length ? inFiles.map((f) => fileRow(f, 'in')) : none('Kosong')));
+    if (outEl) {
+      if (!outFiles.length) { outEl.replaceChildren(...none('Kosong')); }
+      else {
+        // Proyek selesai: zip tahap terakhir = hasil akhir, ditampilkan sendiri di atas. Zip tahap lain dikelompokkan di bawahnya.
+        const lastZip = job && job.status === 'done' && job.plan && job.plan.steps.length ? job.plan.steps[job.plan.steps.length - 1].zip : '';
+        let fin = lastZip ? outFiles.find((f) => f.path === lastZip) : null;
+        // Proyek belum selesai (mis. tertunda karena limit): zip tahap selesai yang paling akhir ditampilkan sendiri dan bisa diunduh; zip tahap sebelumnya dikelompokkan
+        let finLabel = '★ Hasil akhir';
+        if (!fin && job && job.status !== 'done' && job.plan && job.plan.steps.length) {
+          const st = job.plan.steps;
+          for (let i = st.length - 1; i >= 0; i--) {
+            if (((job.steps || {})[st[i].id] || {}).status !== 'done') continue;
+            const f = outFiles.find((x) => x.path === st[i].zip);
+            if (f) { fin = f; finLabel = `◐ Tahap ${i + 1} dari ${st.length} (terakhir selesai, proyek belum tuntas)`; }
+            break;
+          }
+        }
+        const rest = outFiles.filter((f) => f !== fin);
+        const kids = [];
+        if (fin) {
+          kids.push(el('div', { class: 'cfnone', text: finLabel }), fileRow(fin, 'out'));
+          kids.push(el('button', { type: 'button', class: 'btn sm cfbig', text: '↓ Unduh', 'aria-label': 'Unduh hasil akhir ke penyimpanan perangkat', onclick: () => exportOne(fin.path) }));
+        }
+        if (rest.length) {
+          if (fin) {
+            // Zip per tahap bisa dibuka/ditutup (awalnya tertutup); daftar baris hanya digambar saat terbuka
+            kids.push(el('button', { type: 'button', class: 'cfbtn', style: 'width:100%;text-align:left;padding:6px 8px', text: (stagesOpen ? '▾ ' : '▸ ') + `Zip per tahap (${rest.length})`, onclick: () => { stagesOpen = !stagesOpen; renderFiles(); } }));
+            if (stagesOpen) kids.push(...rest.map((f) => fileRow(f, 'out')));
+          } else kids.push(...rest.map((f) => fileRow(f, 'out')));
+        }
+        outEl.replaceChildren(...kids);
+      }
+    }
+  }
+
+  // ---- Saring zip input: buang aset berat (media, model biner, node_modules, dll) sebelum disimpan/dilampirkan ----
+  const HEAVY_RE = /\.(mp4|mov|webm|mkv|avi|psd|glb|fbx|pmx|vrm|obj|wasm)$/i;   // selalu dibuang: video, model biner, wasm
+  const MEDIA_RE = /\.(wav|mp3|ogg|flac|m4a|aac|png|jpe?g|gif|webp|bmp|svg)$/i;   // audio & gambar: boleh ikut, dengan batas
+  const MEDIA_MAX = 1536 * 1024;          // per file media (ukuran di dalam zip)
+  const ZIP_BUDGET = 22 * 1024 * 1024;    // total zip hasil saringan; media terbesar dibuang dulu kalau melebihi
+  const HEAVY_DIR_RE = /(^|\/)(node_modules|\.git|dist|build|out|__MACOSX)\//;
+  const HEAVY_SIZE = 2 * 1024 * 1024;   // file apapun di atas ini ikut dibuang
+
+  // Baca daftar isi zip lalu tulis zip baru berisi entri yang dipertahankan. Entri disalin mentah (tanpa dekompresi).
+  // Mengembalikan null kalau tidak ada yang dibuang atau zip tidak bisa dibaca (zip64, rusak): pakai zip asli.
+  function filterZip(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let e = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65535); i--) { if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; } }
+    if (e < 0) return null;
+    const total = dv.getUint16(e + 10, true), cdSize = dv.getUint32(e + 12, true), cdOff = dv.getUint32(e + 16, true);
+    if (total === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff) return null;
+    const dec = new TextDecoder();
+    const ents = [];
+    let p = cdOff;
+    for (let k = 0; k < total; k++) {
+      if (p + 46 > u8.length || dv.getUint32(p, true) !== 0x02014b50) return null;
+      const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+      ents.push({ cd: p, cdLen: 46 + nl + xl + cl, off: dv.getUint32(p + 42, true), usize: dv.getUint32(p + 24, true), name: dec.decode(u8.subarray(p + 46, p + 46 + nl)) });
+      p += 46 + nl + xl + cl;
+    }
+    // Ujung data tiap entri = awal entri berikutnya (menangani data descriptor)
+    const offs = ents.map((x) => x.off).sort((a, b) => a - b);
+    for (const x of ents) { const i = offs.indexOf(x.off); x.end = i + 1 < offs.length ? offs[i + 1] : cdOff; }
+    const keep = [], dropped = [];
+    for (const x of ents) {
+      const dir = /\/$/.test(x.name);
+      const media = MEDIA_RE.test(x.name);
+      const heavy = !dir && (HEAVY_RE.test(x.name) || HEAVY_DIR_RE.test(x.name) || (media ? (x.end - x.off) > MEDIA_MAX : x.usize > HEAVY_SIZE));
+      (heavy ? dropped : keep).push(x);
+    }
+    // Anggaran total: kalau masih melebihi, buang media terbesar dulu
+    let tot = keep.reduce((a, x) => a + (x.end - x.off), 0);
+    if (tot > ZIP_BUDGET) {
+      const med = keep.filter((x) => MEDIA_RE.test(x.name)).sort((a, b) => (b.end - b.off) - (a.end - a.off));
+      for (const x of med) { if (tot <= ZIP_BUDGET) break; tot -= x.end - x.off; keep.splice(keep.indexOf(x), 1); dropped.push(x); }
+    }
+    if (!dropped.length) return null;
+    let size = 22;
+    for (const x of keep) size += (x.end - x.off) + x.cdLen;
+    const out = new Uint8Array(size);
+    const odv = new DataView(out.buffer);
+    let w = 0;
+    const newOff = [];
+    for (const x of keep) { newOff.push(w); out.set(u8.subarray(x.off, x.end), w); w += x.end - x.off; }
+    const cdStart = w;
+    keep.forEach((x, i) => { out.set(u8.subarray(x.cd, x.cd + x.cdLen), w); odv.setUint32(w + 42, newOff[i], true); w += x.cdLen; });
+    odv.setUint32(w, 0x06054b50, true);
+    odv.setUint16(w + 8, keep.length, true); odv.setUint16(w + 10, keep.length, true);
+    odv.setUint32(w + 12, w - cdStart, true); odv.setUint32(w + 16, cdStart, true);
+    return { data: out, dropped: dropped.map((x) => ({ name: x.name, size: x.usize })), kept: keep.length };
+  }
+
+  async function writeBytes(path, u8) {
+    const fs = R().fs;
+    const CH = 3 * 128 * 1024;   // 384 KB per potongan (kelipatan 3 byte, supaya base64 tiap potongan tidak berpadding)
+    for (let off = 0; off < u8.length; off += CH) {
+      const buf = u8.subarray(off, off + CH);
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      await fs.writeB64(path, btoa(bin), off > 0);
+    }
+  }
+
+  // Claudex (gratis): batas ukuran dan jumlah lampiran. true = ditolak (pesan sudah ditampilkan).
+  async function freeBlocks(f) {
+    const L = RC.limitsFor(job && job.type);
+    if (!L) return false;
+    if (f.size > L.maxFileBytes) { toast(`"${f.name}" ${(f.size / 1048576).toFixed(1)} MB. Claudex maks ${Math.round(L.maxFileBytes / 1048576)} MB per file. Pakai Claudex S untuk file lebih besar.`, 6000); return true; }
+    const n = (await R().fs.list(jp('In'))).filter((x) => RC.isAttach(x.path, job.type)).length;
+    if (n >= L.maxAttach) { toast(`Claudex maks ${L.maxAttach} lampiran. Hapus satu dulu atau pakai Claudex S.`, 6000); return true; }
+    return false;
+  }
+
+  // File biner input (jenis Shiro / Doc): disimpan apa adanya di In/ dan dilampirkan ke chat saat rencana dan tahap 1
+  async function addBin(f) {
+    if (await freeBlocks(f)) return false;
+    if (f.size > MAX_ZIP) { toast(`"${f.name}" terlalu besar (maks ${Math.round(MAX_ZIP / 1048576)} MB).`); return false; }
+    const safe = (RC && RC.safePath ? RC.safePath(f.name) : f.name) || f.name.replace(/[^\w.-]/g, '_');
+    try { await writeBytes(jp('In/' + safe), new Uint8Array(await f.arrayBuffer())); } catch (e) { toast(`Gagal menyimpan "${f.name}": ${(e && e.message) || e}`, 5000); return false; }
+    const na = (await R().fs.list(jp('In'))).filter((x) => RC.isAttach(x.path, job.type)).length;
+    if (na > RC.attachLimit(job.type)) toast(`Ada ${na} file lampiran. Hanya ${RC.attachLimit(job.type)} pertama yang dilampirkan ke chat.`, 5000);
     return true;
   }
 
-  // ---------- Proyek: buat, hapus, ekspor ----------
-  // type: 'default' | 's' | 'shiro' | 'doc' | '' (kosong = proyek umum gaya lama). Doc menyimpan pilihan template di job.form dan menyusun brief.md darinya.
-  async function createProject(name, brief, pool, type) {
-    { const L = RC.limitsFor(type);
-      if (L) {
-        if (pool.length > L.maxPool) throw new Error(`Claudex maksimal ${L.maxPool} akun per proyek. Pakai Claudex S untuk lebih banyak.`);
-        if (jobs.filter((j) => j.type === 'default').length >= L.maxProjects) throw new Error(`Claudex maksimal ${L.maxProjects} proyek. Hapus proyek lama atau pakai Claudex S.`);
-      } }
-    const dirs = await fs.dirs('');
-    if (dirs.includes(name)) throw new Error('Nama proyek sudah dipakai');
-    const t = RC.typeInfo(type) ? type : '';
-    const form = t === 'doc' ? RC.normDocForm({}) : null;
-    if (form) brief = RC.buildDocBrief(form);
-    if (brief) await fs.write(jp(name, 'In/brief.md'), brief);
-    const job = { v: 1, name, createdAt: Date.now(), status: 'queued', pool, plan: null, steps: {}, tries: {}, raw: [], seq: 0, waitUntil: 0, error: '' };
-    if (t) job.type = t;
-    if (form) job.form = form;
-    await saveJob(job);
-    await logEv(name, 'created', { pool: pool.length });
-    return job;
-  }
-
-  // Setelah hasil akhir berhasil diunduh: hapus zip tahap lain dari aplikasi (hasil akhir tetap disimpan). Hanya untuk proyek yang sudah selesai.
-  async function cleanStages(name) {
-    const j = await loadJob(name);
-    if (!j || j.status !== 'done' || !j.plan || !j.plan.steps.length) return 0;
-    const last = j.plan.steps[j.plan.steps.length - 1].zip;
-    const stageZips = new Set(j.plan.steps.map((s) => s.zip).filter((z) => z && z !== last));
-    let n = 0;
-    for (const f of await fs.list(jp(name, 'Out'))) {
-      if (!stageZips.has(f.path)) continue;
-      try { await fs.del(jp(name, 'Out/' + f.path)); n++; } catch (_) {}
-    }
-    if (n) await logEv(name, 'stages-cleaned', { n });
-    return n;
-  }
-
-  // Hanya hasil akhir (zip tahap terakhir) yang boleh diunduh ke perangkat; zip tahap lain tetap di dalam aplikasi.
-  async function exportProject(name) {
-    const j = await loadJob(name);
-    const last = j && j.status === 'done' && j.plan && j.plan.steps.length ? j.plan.steps[j.plan.steps.length - 1].zip : '';
-    if (!last) { toast('Hasil akhir belum ada. Tombol unduh aktif setelah proyek selesai.'); return; }
+  // Zip input: aset berat dibuang, sisanya disimpan di In/ lalu dilampirkan ke chat saat rencana dan tahap 1
+  async function addZip(f) {
+    const fs = R().fs;
+    if (await freeBlocks(f)) return false;
+    if (f.size > MAX_ZIP) { toast(`"${f.name}" terlalu besar (maks ${Math.round(MAX_ZIP / 1048576)} MB).`); return false; }
+    let u8;
+    try { u8 = new Uint8Array(await f.arrayBuffer()); } catch (e) { toast(`Gagal membaca "${f.name}": ${(e && e.message) || e}`, 5000); return false; }
+    if (u8[0] !== 0x50 || u8[1] !== 0x4b) { toast(`"${f.name}" bukan file zip yang valid.`); return false; }
+    const safe = (RC && RC.safePath ? RC.safePath(f.name) : f.name) || f.name.replace(/[^\w.-]/g, '_');
+    let fl = null;
+    if (!(job && RC.typeInfo(job.type))) { try { fl = filterZip(u8); } catch (_) { fl = null; } }   // jenis Shiro / Doc: zip dilampirkan utuh (GLB, mp3, dst. dibutuhkan skill)
     try {
-      const res = await g().projExport({ path: jp(name, 'Out/' + last), name: `${name}__${last.replace(/\//g, '__')}`, folder: name });
-      let n = 0;
-      try { n = await cleanStages(name); } catch (_) {}
-      toast('Hasil akhir tersimpan di ' + ((res && res.where) || 'folder Download') + (n ? `. ${n} zip tahap dihapus dari aplikasi.` : ''), 7000);
-    } catch (e) { toast('Gagal menyimpan hasil akhir: ' + ((e && e.message) || e), 8000); }
+      await writeBytes(jp('In/' + safe), fl ? fl.data : u8);
+      if (fl) {
+        const lines = fl.dropped.slice(0, 300).map((d) => `- ${d.name} (${Math.round(d.size / 1024)} KB)`);
+        const note = `# Aset yang dibuang dari ${safe}\n\nFile berikut ADA di proyek asli tetapi tidak ikut zip (terlalu berat untuk dilampirkan). Kode boleh merujuknya lewat path ini; jangan dibuat ulang dan jangan dimasukkan ke zip hasil.\n\n${lines.join('\n')}${fl.dropped.length > 300 ? `\n- ...dan ${fl.dropped.length - 300} file lain` : ''}\n`;
+        await fs.write(jp('In/ASSETS_' + safe.replace(/\.zip$/i, '') + '.md'), note);
+        toast(`"${f.name}": ${fl.dropped.length} aset berat dibuang, ${Math.round(f.size / 1024)} KB jadi ${Math.round(fl.data.length / 1024)} KB.`, 5000);
+      }
+    } catch (e) { toast(`Gagal menyimpan "${f.name}": ${(e && e.message) || e}`, 5000); return false; }
+    const nz = (await fs.list(jp('In'))).filter((x) => RC.attachRe(job && job.type).test(x.path)).length;
+    const nmax = RC.attachLimit(job && job.type);
+    if (nz > nmax) toast(`Ada ${nz} file lampiran. Hanya ${nmax} pertama yang dilampirkan ke chat.`, 5000);
+    return true;
   }
 
-  // Saat proyek baru dibuat: tawarkan menghapus file hasil proyek lama (hanya proyek yang sudah selesai atau berhenti, tidak yang sedang jalan).
-  // Pilihan: hapus zip per tahap saja (hasil akhir disimpan), hapus semua file hasil, atau simpan semua. Resolve setelah pengguna memilih.
-  async function oldOutputs(exceptName) {
-    const out = [];
-    let dirs = [];
-    try { dirs = await fs.dirs(''); } catch (_) { return out; }
-    for (const d of dirs) {
-      if (d === exceptName || d.startsWith('_') || (running && running.name === d)) continue;
-      let files = [];
-      try { files = (await fs.list(jp(d, 'Out'))).filter((f) => /\.zip$/i.test(f.path)); } catch (_) { continue; }
-      if (!files.length) continue;
-      const j = await loadJob(d);
-      if (j && (j.status === 'running' || j.status === 'queued' || j.status === 'waiting_limit' || j.status === 'waiting_cond')) continue;   // masih akan dilanjutkan: jangan diusik
-      const last = j && j.plan && j.plan.steps.length ? j.plan.steps[j.plan.steps.length - 1].zip : '';
-      out.push({ name: d, files, final: files.find((f) => f.path === last) || null, size: files.reduce((a, f) => a + (f.size || 0), 0) });
+  async function addInput(files) {
+    if (!curName) { toast('Buat atau pilih proyek dulu.'); return; }
+    const fs = R().fs;
+    let n = 0;
+    for (const f of files) {
+      if (/\.zip$/i.test(f.name)) { if (await addZip(f)) n++; continue; }
+      if (job && RC.isAttach(f.name, job.type)) { if (await addBin(f)) n++; continue; }   // jenis Shiro / Doc: mp3, glb, docx, pdf, gambar, dst. dilampirkan apa adanya
+      if (f.size > MAX_FILE) { toast(`"${f.name}" terlalu besar (maks ${Math.round(MAX_FILE / 1024)} KB).`); continue; }
+      let t = '';
+      try { t = await f.text(); } catch (_) { t = ''; }
+      if (!t || t.indexOf('\u0000') >= 0) { toast(`"${f.name}" bukan file teks.`); continue; }
+      const safe = (RC && RC.safePath ? RC.safePath(f.name) : f.name) || f.name.replace(/[^\w.-]/g, '_');
+      if (safe === 'brief.md') { toast('Nama brief.md dipakai untuk brief proyek. Ganti nama file.'); continue; }
+      await fs.write(jp('In/' + safe), t);
+      n++;
     }
-    return out;
+    if (n) toast(`${n} file input ditambahkan. Ikut ke rencana dan langkah berikutnya.`);
+    await refreshFiles();
   }
-  const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
-  function askCleanOld(list) {
-    return new Promise((resolve) => {
-      const nFiles = list.reduce((a, p) => a + p.files.length, 0);
-      const total = list.reduce((a, p) => a + p.size, 0);
-      const inter = list.reduce((a, p) => a + p.files.filter((f) => !p.final || f.path !== p.final.path).reduce((x, f) => x + (f.size || 0), 0), 0);
-      let m;
-      const done = (v) => { m.remove(); resolve(v); };
-      const doDel = async (keepFinal) => {
-        for (const p of list) for (const f of p.files) {
-          if (keepFinal && p.final && f.path === p.final.path) continue;
-          try { await fs.del(jp(p.name, 'Out/' + f.path)); } catch (_) {}
-        }
-        toast(keepFinal ? 'Zip per tahap proyek lama dihapus, hasil akhir disimpan.' : 'File hasil proyek lama dihapus.', 5000);
-        done(true);
-      };
-      m = modal(
-        el('b', { text: 'Hapus file hasil proyek lama?' }),
-        el('div', { class: 'hint2', text: `${list.length} proyek lama punya ${nFiles} file zip (${mb(total)}): ${list.map((p) => p.name).join(', ')}.` }),
-        el('div', { class: 'rbtns' },
-          el('button', { type: 'button', class: 'btn sm rb', text: `Hapus zip per tahap (${mb(inter)})`, onclick: () => doDel(true) }),
-          el('button', { type: 'button', class: 'btn-g rb', text: `Hapus semua (${mb(total)})`, onclick: () => doDel(false) }),
-          el('button', { type: 'button', class: 'btn-g rb', text: 'Simpan semua', onclick: () => done(false) }),
-        ),
-      );
+
+  async function delFile(kind, path) {
+    try { await R().fs.del(jp((kind === 'in' ? 'In/' : 'Out/') + path)); } catch (_) {}
+    await refreshFiles();
+  }
+
+  async function exportOne(path) {
+    try {
+      const have = (await window.Relay.fs.list(jp('Out'))).some((f) => f.path === path);
+      if (!have) throw new Error('file tidak ada');
+      const x = (typeof P !== 'undefined' && P.GeckoBrowser) || null;
+      if (!x || !x.projExport) throw new Error('fitur simpan hanya ada di aplikasi Android (bukan di browser)');
+      const res = await x.projExport({ path: jp('Out/' + path), name: `${curName}__${path.replace(/\//g, '__')}`, folder: curName });
+      // Hasil akhir sudah aman di perangkat: zip tahap lain dihapus dari aplikasi (hanya kalau proyek selesai dan ini zip hasil akhir)
+      let cleaned = 0;
+      try {
+        const lastZip = job && job.status === 'done' && job.plan && job.plan.steps.length ? job.plan.steps[job.plan.steps.length - 1].zip : '';
+        if (lastZip && lastZip === path && R() && R().cleanStages) cleaned = await R().cleanStages(curName);
+      } catch (_) {}
+      toast('Tersimpan di ' + ((res && res.where) || 'folder Download') + (cleaned ? `. ${cleaned} zip tahap dihapus dari aplikasi.` : ''), 6000);
+      if (cleaned) refreshFiles();
+      showSaved(res || {}, path);
+    } catch (e) { toast('Gagal menyimpan file: ' + ((e && e.message) || e), 8000); }
+  }
+
+  // Kotak setelah file tersimpan: lokasi + Buka / Bagikan / Folder Download
+  function showSaved(res, path) {
+    const r = R();
+    const x = (typeof P !== 'undefined' && P.GeckoBrowser) || null;
+    if (!r || !x) return;
+    const kb = res.size ? (res.size >= 1048576 ? (res.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(res.size / 1024)) + ' KB') : '';
+    const act = (fn, label) => async () => { try { await fn(); } catch (e) { toast(label + ': ' + ((e && e.message) || e), 6000); } };
+    const m = r.modal(
+      el('b', { text: '✓ File tersimpan di perangkat' }),
+      el('div', { class: 'cfnone', text: `${res.where || 'Download'}${kb ? ' · ' + kb : ''}` }),
+      el('div', { class: 'rbtns' },
+        ...(res.uri && x.openExported ? [
+          el('button', { type: 'button', class: 'btn sm rb', text: 'Buka', onclick: act(() => x.openExported({ uri: res.uri, mime: res.mime || '*/*', mode: 'view' }), 'Buka') }),
+          el('button', { type: 'button', class: 'btn-g rb', text: 'Bagikan', onclick: act(() => x.openExported({ uri: res.uri, mime: res.mime || '*/*', mode: 'send' }), 'Bagikan') }),
+        ] : []),
+        ...(x.openDownloads ? [el('button', { type: 'button', class: 'btn-g rb', text: 'Folder Download', onclick: act(() => x.openDownloads(), 'Folder') })] : []),
+      ),
+      el('div', { class: 'rbtns' }, el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => m.remove() })),
+    );
+  }
+
+  // ---------- Panel kanan: list akun (pool proyek) ----------
+  function renderAccounts() {
+    if (!accEl) return;
+    const list = accs();
+    if (!list.length) { accEl.replaceChildren(el('div', { class: 'cfnone', text: 'Belum ada akun' })); return; }
+    const pool = (job && job.pool) || [];
+    const run = running();
+    const sig = list.map((a) => `${a.id}|${a.status}|${a.resetAt || ''}|${pool.indexOf(a.id)}|${run && job && job.lastAccount === a.name ? 1 : 0}`).join(';') + `#${job ? 1 : 0}`;
+    if (sig === accSig) return;
+    accSig = sig;
+    accEl.replaceChildren(...list.map((a) => {
+      const lim = a.status === 'working';
+      const idx = pool.indexOf(a.id);
+      let sub = lim ? 'Limit' : 'Free';
+      if (lim && a.resetAt) sub += ' · ' + atShort(a.resetAt);
+      const now = run && job && job.lastAccount === a.name;
+      if (now) sub = 'Bekerja...';
+      return el('button', { type: 'button', class: `cacc ${now ? 'on' : ''} ${lim ? 'lim' : 'free'} ${job && idx < 0 ? 'out' : ''}`, onclick: () => togglePool(a) },
+        el('i', { class: 'cdot' }),
+        el('span', { class: 'cainfo' }, el('b', { text: (idx >= 0 ? `${idx + 1}. ` : '') + name(a) }), el('small', { text: sub })));
+    }));
+  }
+
+  async function togglePool(a) {
+    if (!job) { toast('Buat atau pilih proyek dulu.'); return; }
+    if (running()) { toast('Batalkan proyek dulu untuk mengubah akun.'); return; }
+    const cur = (await R().loadJob(curName)) || job;
+    const i = cur.pool.indexOf(a.id);
+    if (i >= 0) { if (cur.pool.length <= 1) { toast('Minimal satu akun di pool.'); return; } cur.pool.splice(i, 1); }
+    else cur.pool.push(a.id);
+    await R().saveJob(cur);
+    await R().refreshJobs();
+    toast(i >= 0 ? `${name(a)} dikeluarkan dari pool.` : `${name(a)} masuk pool (prioritas terakhir).`);
+  }
+
+  // ---------- Log proyek (untuk ditempel saat ada error) ----------
+  async function refreshLog(force) {
+    if (!logEl) return;
+    if (!curName || !rready()) { logText = ''; logMark = ''; logEl.textContent = 'Belum ada proyek.'; return; }
+    let raw = '';
+    try { raw = (await R().fs.read(jp('State/log.jsonl'))) || ''; } catch (_) {}
+    const mark = `${curName}|${raw.length}|${job && job.status}|${job && job.error}`;
+    if (!force && mark === logMark) return;
+    logMark = mark;
+    const rows = raw.split('\n').filter(Boolean).slice(-40).map((l) => {
+      try {
+        const o = JSON.parse(l);
+        const { t: at, ev, ...rest } = o;
+        const d = new Date(at);
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${ev}${Object.keys(rest).length ? ' ' + JSON.stringify(rest) : ''}`;
+      } catch (_) { return l; }
     });
-  }
-
-  async function deleteProject(name) {
-    if (running && running.name === name) { toast('Batalkan dulu proyek yang sedang berjalan.'); return; }
-    if (!confirm(`Hapus proyek "${name}" beserta semua filenya (In, Out, State)?`)) return;
-    clearTimeout(wakers.get(name)); wakers.delete(name); waiting.delete(name);
-    await fs.del(name);
-    if (typeof scheduleAll === 'function') scheduleAll();
-    await refreshJobs();
-  }
-
-  // ---------- Uji: ambil data percakapan sebuah chat ----------
-  // Menjawab pertanyaan penting: apakah isi perintah/kode sandbox, rujukan file, dan teks yang sempat tertulis sebelum limit tersimpan di server?
-  async function dumpChat(accountId, url, out) {
-    if (!ready()) { out('Butuh APK versi terbaru.'); return; }
-    if (running) { out('Ada proyek yang sedang berjalan. Tunggu atau batalkan dulu.'); return; }
-    if (typeof checking !== 'undefined' && checking) { out('Tunggu pengecekan akun selesai dulu.'); return; }
-    if (!/^https:\/\/claude\.ai\/chat\/[0-9a-f-]{36}/i.test(url)) { out('Alamat harus berbentuk https://claude.ai/chat/...'); return; }
-    checking = true;
-    out('Mengambil data percakapan di belakang layar...');
-    let res;
-    try { res = await g().bait({ accountId, url, mode: 'dump', timeoutMs: DUMP_TIMEOUT }); }
-    catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
-    finally { checking = false; }
-    if (res.error) { out('Gagal: ' + (res.error === 'busy' ? 'sesi tersembunyi sedang dipakai.' : res.error)); return; }
-    if (res.state !== 'dumped' || !res.data) { out('Gagal membaca chat: ' + ((typeof baitWhy === 'function' && baitWhy(res.text)) || res.state || 'tidak diketahui')); return; }
-    let d = null;
-    try { d = JSON.parse(res.data); } catch (_) {}
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const file = `_dump/dump-${stamp}.json`;
-    await fs.write(file, res.data);
-    let where = '';
-    try { const r = await g().projExport({ path: file, name: `dump-${stamp}.json` }); where = r && r.where ? r.where : ''; } catch (_) {}
-    const lines = [];
-    if (!d) lines.push('Data tidak bisa dibaca sebagai JSON.');
-    else if (d.err) lines.push('API percakapan gagal: ' + d.err);
-    else {
-      lines.push(`Ukuran data percakapan: ${Math.round((d.size || 0) / 1024)} KB${d.raw ? '' : ' (mentah tidak disimpan, terlalu besar)'}`);
-      lines.push(`Perintah / kode sandbox yang terbaca (tool_use): ${(d.tools || []).length}`);
-      const names = [...new Set((d.tools || []).map((t) => t.name))].slice(0, 6);
-      if (names.length) lines.push('Nama tool: ' + names.join(', '));
-      lines.push(`Rujukan file yang terbaca: ${(d.files || []).length}`);
-      if (d.parseErr) lines.push('Catatan: ' + d.parseErr);
+    const head = [`Proyek: ${curName}`];
+    if (job) {
+      head.push(`Status: ${job.status}${job.current ? ' (' + job.current + ')' : ''}${job.waitUntil ? ' sampai ' + new Date(job.waitUntil).toISOString() : ''}`);
+      if (job.error) head.push('Error: ' + job.error);
+      head.push('Akun: ' + accs().map((a) => `${shortName(a.name)}=${a.status === 'working' ? 'limit' : 'free'}${a.check && a.check.state === 'loggedout' ? '/logout' : ''}`).join(', '));
     }
-    lines.push(`Teks balasan terakhir di halaman: ${(res.text || '').length} karakter.`);
-    lines.push(where ? 'Disalin ke ' + where : 'Disimpan di folder aplikasi: Projects/' + file);
-    out(lines.join('\n'));
+    logText = head.join('\n') + '\n---\n' + (rows.join('\n') || 'Belum ada catatan.');
+    logEl.textContent = logText;
+    logEl.scrollTop = logEl.scrollHeight;
   }
 
-  // ---------- Tampilan ----------
-  let drawer = null;
-  let backdrop = null;
-  let listEl = null;
-  let jobs = [];
-
-  async function refreshJobs() {
-    if (!ready()) { jobs = []; renderList(); return; }
-    const names = (await fs.dirs('')).filter((n) => !n.startsWith('_'));
-    const out = [];
-    for (const n of names) { const j = await loadJob(n); if (j) out.push(j); }
-    out.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
-    jobs = out;
-    renderList();
+  async function copyLog() {
+    await refreshLog(true);
+    if (!logText) { toast('Belum ada log.'); return; }
+    try { await copyText(logText); toast('Log disalin. Tinggal tempel.'); } catch (_) { toast('Gagal menyalin. Tahan teks log lalu salin manual.'); }
   }
 
-  function statusText(j) {
-    let t = STATUS_LABEL[j.status] || j.status;
-    if (running && running.name === j.name) t = STATUS_LABEL.running;
-    if (j.status === 'waiting_limit' && j.waitUntil) t += ` · reset ${atShort(new Date(j.waitUntil).toISOString())}`;
-    return t;
+  // ---------- Segarkan ----------
+  async function refreshAll(force) {
+    if (!page || !page.classList.contains('show') && !force) { /* tetap segar saat digeser */ }
+    renderHead();
+    renderAccounts();
+    refreshLog(force);
+    await renderMsgs(force);
   }
 
-  function renderList() {
-    try { window.dispatchEvent(new Event('relaychange')); } catch (_) {}
-    if (!listEl) return;
-    if (!ready()) {
-      listEl.replaceChildren(el('p', { class: 'hint2 rempty', text: 'Fitur ini hanya jalan di APK terbaru. Pasang APK hasil build terbaru dulu.' }));
-      return;
-    }
-    if (!jobs.length) {
-      listEl.replaceChildren(el('p', { class: 'hint2 rempty', text: 'Belum ada proyek. Ketuk "+ Proyek baru".' }));
-      return;
-    }
-    listEl.replaceChildren(...jobs.map(card));
+  function onJobsChange() {
+    if (page && page.classList.contains('show')) { renderHead(); renderAccounts(); renderMsgs(); refreshLog(); }
+    if (listPage && listPage.classList.contains('show')) renderProjects();
   }
+  window.addEventListener('relaychange', onJobsChange);
 
-  function card(j) {
-    const isRun = !!(running && running.name === j.name);
+  // ---------- Daftar proyek ----------
+  function projCard(j) {
     const total = j.plan ? j.plan.steps.length : 0;
     const done = j.plan ? j.plan.steps.filter((s) => (j.steps[s.id] || {}).status === 'done').length : 0;
     const cur = j.plan ? j.plan.steps.find((s) => (j.steps[s.id] || {}).status !== 'done') : null;
     const info = [];
-    if (j.plan) info.push(`Tahap ${done}/${total}${cur ? ` · berikutnya: ${cur.title}` : ''}`);
+    if (RC.typeInfo(j.type)) info.push(`Jenis: ${RC.typeInfo(j.type).label} · ${RC.typeInfo(j.type).sub}`);
+    if (j.plan) info.push(`Langkah ${done}/${total}${cur ? ` · berikutnya: ${cur.title}` : ''}`);
     else info.push('Rencana belum dibuat');
-    { const m = RC.measure(j.stats); if (m.known) info.push(`Jatah terukur: ±${m.avg.toFixed(1)} tahap per akun (${m.n} akun limit)`); }
     info.push(...RC.timeLines(j, Date.now()));
     if (j.lastAccount) info.push(`Akun terakhir: ${shortName(j.lastAccount)}`);
     if (j.error && j.status !== 'done') info.push(j.error);
-    const bar = el('div', { class: 'rbar' }, el('i', { style: `width:${total ? Math.round((done / total) * 100) : 0}%` }));
-    const btns = [];
-    if (isRun) btns.push(el('button', { type: 'button', class: 'btn-g rb', text: '■ Batal', onclick: () => cancelRun() }));
-    else if (j.status !== 'done') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: j.plan || j.status !== 'queued' ? '▶ Lanjut' : '▶ Mulai', onclick: () => runJob(j.name) }));
-    if (!isRun && j.plan && j.status === 'failed') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: '✂ Pecah tahap', onclick: () => splitStage(j.name) }));
-    if (!isRun && j.status === 'waiting_manual') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: '📥 Ambil hasil', onclick: () => collectManual(j.name) }));
-    btns.push(
-      el('button', { type: 'button', class: 'btn-g rb', text: '📄 Log', onclick: () => showLog(j.name) }),
-      el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin', 'aria-label': 'Salin log', onclick: () => copyLogText(j.name) }),
-      ...(j.status === 'done' ? [el('button', { type: 'button', class: 'btn sm rb', text: '⬇ Hasil akhir', onclick: () => exportProject(j.name) })] : []),
-      el('button', { type: 'button', class: 'btn-g rb', text: '🗑', 'aria-label': 'Hapus proyek', onclick: () => deleteProject(j.name) }),
-    );
-    return el('div', { class: `ritem ${j.status === 'failed' ? 'bad' : ''}` },
-      el('div', { class: 'rtop' }, el('b', { class: 'rname', text: j.name }), el('span', { class: 'rbadge', text: statusText(j) })),
-      bar,
-      ...info.map((t) => el('div', { class: 'hint2', text: t })),
-      el('div', { class: 'rbtns' }, ...btns),
-    );
+    const run = !!(R() && R().isRunning && R().isRunning(j.name));
+    return el('div', { class: `ritem pcard ${j.status === 'failed' ? 'bad' : ''}`, 'data-name': j.name, role: 'button', tabindex: '0', onclick: () => openChat(j.name) },
+      el('div', { class: 'rtop' }, el('b', { class: 'rname', text: j.name }), el('span', { class: 'rbadge', text: run ? 'Berjalan' : R().statusText(j) })),
+      el('div', { class: 'rbar' }, el('i', { style: `width:${total ? Math.round((done / total) * 100) : 0}%` })),
+      ...info.map((t) => el('div', { class: 'hint2', text: t })));
   }
 
-  function cancelRun() {
-    if (!running) return;
-    running.cancel = true;
-    try { const G = g(); if (G && G.cancelCheck) G.cancelCheck(); } catch (_) {}
-    toast('Membatalkan proyek...');
+  function renderProjects() {
+    if (!listEl) return;
+    if (!rready()) { listEl.replaceChildren(el('div', { class: 'cmempty', text: 'Fitur estafet hanya jalan di APK terbaru.' })); return; }
+    const jobs = (R().getJobs && R().getJobs()) || [];
+    if (!jobs.length) { listEl.replaceChildren(el('div', { class: 'cmempty', text: 'Belum ada proyek.\nKetuk "+ Proyek baru".' })); return; }
+    listEl.replaceChildren(...jobs.map(projCard));
   }
 
-  // Jendela kecil di tengah layar
-  function modal(...kids) {
-    const box = el('div', { class: 'rbox', role: 'dialog' }, ...kids);
-    const m = el('div', { class: 'rmodal', onclick: (e) => { if (e.target === m) m.remove(); } }, box);
-    document.body.append(m);
-    return m;
+  function newProject() {
+    const r = R();
+    if (!rready()) { toast('Butuh APK versi terbaru (fitur estafet belum ada di APK ini).'); return; }
+    r.newProjectForm((n) => openChat(n));
   }
 
-  // Teks log lengkap satu proyek (dipakai tampilan Log dan tombol Salin log, semua jenis estafet)
-  async function buildLogText(name) {
-    const t = (await fs.read(jp(name, 'State/log.jsonl'))) || '';
-    const job = await loadJob(name);
-    const tl = RC.timeLines(job, Date.now());
-    const rows = t.split('\n').filter(Boolean).slice(-400).reverse().map((l) => {
-      try {
-        const o = JSON.parse(l);
-        const { t: at, ev, ...rest } = o;
-        for (const k of ['ms', 'total', 'work', 'wait']) if (typeof rest[k] === 'number') { rest[k] = RC.fmtDur(rest[k]); }
-        const d = new Date(at);
-        const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-        return `${hm} ${ev} ${Object.keys(rest).length ? JSON.stringify(rest) : ''}`;
-      } catch (_) { return l; }
-    });
-    return (tl.length ? tl.join('\n') + '\n\n' : '') + (rows.join('\n') || 'Belum ada catatan.');
+  // ---------- Buka / tutup halaman ----------
+  const shown = (p) => !!(p && p.classList.contains('show'));
+  const topPage = () => (shown(page) ? page : shown(listPage) ? listPage : null);
+  function push(cam) { if (!(history.state && history.state.cam === cam)) { try { history.pushState({ cam }, ''); } catch (_) {} } }
+  function back(cam) { try { if (history.state && history.state.cam === cam) history.back(); } catch (_) {} }
+  // Setelah animasi geser selesai (±300 ms): halaman utama di bawah (wallpaper, kartu akun) disembunyikan supaya tidak ikut digambar ulang.
+  // Dilepas lagi begitu halaman mulai ditutup atau ditarik (geser), karena halaman bawah harus kelihatan.
+  function settle(p) {
+    clearTimeout(settleT);
+    settleT = setTimeout(() => { p.classList.remove('anim'); if (topPage()) document.body.classList.add('chat-settled'); }, 360);
+  }
+  function showPage(p) {
+    p.style.transform = '';
+    p.classList.remove('drag');
+    p.classList.add('show', 'anim');
+    document.body.classList.add('chat-open');
+    settle(p);
+    clearInterval(timer);
+    timer = setInterval(tick, 2000);
+  }
+  function hidePage(p) {
+    document.body.classList.remove('chat-settled');
+    p.style.transform = '';
+    p.classList.add('anim');
+    p.classList.remove('drag', 'show');
+    settle(p);
+    if (!topPage()) { document.body.classList.remove('chat-open'); clearInterval(timer); }
+  }
+  function tick() {
+    if (document.hidden) return;   // aplikasi di latar belakang: tidak perlu menggambar apa pun
+    if (shown(page)) { renderHead(); renderAccounts(); renderMsgs(); refreshLog(); if (running()) { refreshFiles(); liveUpdate(); } }
+    if (shown(listPage)) renderProjects();
   }
 
-  async function copyLogText(name) {
-    try {
-      const txt = await buildLogText(name);
-      await copyText(txt);
-      toast('Log disalin. Tinggal tempel.');
-    } catch (_) { toast('Gagal menyalin log.'); }
+  function prepareList() {
+    if (!listPage) buildList();
+    const r = R();
+    if (r && r.refreshJobs) r.refreshJobs().then(renderProjects).catch(() => {});
+    renderProjects();
+  }
+  function openList() { prepareList(); showPage(listPage); push('list'); }
+  function closeList(fromPop) {
+    if (!shown(listPage)) return;
+    hidePage(listPage);
+    if (!fromPop) back('list');
   }
 
-  async function showLog(name) {
-    const text = await buildLogText(name);
-    const m = modal(
-      el('b', { text: `Log: ${name}` }),
-      el('pre', { class: 'rlog', text }),
-      el('div', { class: 'rbtns' },
-        el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin log', onclick: () => copyLogText(name) }),
-        el('button', { type: 'button', class: 'btn sm rb', text: 'Tutup', onclick: () => m.remove() }),
-      ),
-    );
+  function openChat(n) {
+    if (!page) build();
+    curName = n; job = null; timeline = ''; logMark = ''; accSig = '';
+    flushForm(); if (window.DocTpl) window.DocTpl.reset();
+    renderHead();      // ringan: judul dan status saja, supaya animasi geser langsung mulai
+    showPage(page);
+    push('chat');
+    // Isi berat (pesan, akun, file, log) menunggu animasi geser selesai, lalu digambar sekali (bukan dua kali seperti sebelumnya)
+    const fill = () => { if (curName !== n || !shown(page)) return; renderHead(); renderAccounts(); renderMsgs(true); refreshFiles(); refreshLog(true); };
+    setTimeout(() => {
+      const r = R();
+      if (r && r.refreshJobs) r.refreshJobs().then(fill).catch(fill); else fill();
+    }, 340);
+  }
+  function closeChat(fromPop) {
+    if (!shown(page)) return;
+    hidePage(page);
+    if (!fromPop) back('chat');
+    renderProjects();
   }
 
-  // Form proyek baru: hanya judul dan akun. Brief ditulis nanti di kolom chat halaman proyek (halaman estafet), bukan di sini.
-  // Akun dipilih dengan mengetuk gelembungnya. Angka di gelembung = urutan prioritas = urutan ketukan.
-  // onCreated(nama) dipanggil setelah proyek dibuat.
-  // Jenis premium terkunci kalau kode premium belum aktif
-  // Jenis premium terbuka kalau fiturnya dibeli (doc = Claudex Doc, shiro = fitur 'vid') atau VIP. Claudex S ikut terbuka sebagai bonus dari paket apa pun. Jenis baru di masa depan otomatis terbuka untuk VIP.
-  const featOf = (t) => (t === 'shiro' ? 'vid' : t);
-  // Claudex S = bonus: terbuka oleh paket apa pun (Doc, vid, chat, tambahan akun, VIP). Premium.active() = ada paket aktif.
-  const premiumLocked = (t) => RC.needsPremium(t) && !(window.Premium && (t === 's' ? Premium.active && Premium.active() : Premium.has && Premium.has(featOf(t))));
-  function newProjectForm(onCreated) {
-    if (!accounts.length) { toast('Tambahkan akun dulu.'); return; }
-    const nameIn = el('input', { placeholder: 'Judul proyek (huruf, angka, - atau _)', autocomplete: 'off', maxlength: '40' });
-    // Jenis proyek: Claudex = estafet biasa tanpa skill (bawaan, gratis, ada batas), Claudex S = estafet sama tanpa batas + hemat token (premium), Doc = laporan akademik (skill laporan-akademik), vid = video (skill shirovideo). Deretan kartu digeser kiri-kanan. Wajib dipilih satu.
-    let type = 'default';
-    const typeEl = el('div', { class: 'rtypes' });
-    const paintType = () => {
-      const sl = typeEl.scrollLeft;   // jaga posisi geser waktu kartu digambar ulang
-      typeEl.replaceChildren(...Object.values(RC.TYPES).map((T) => el('button', {
-        type: 'button', class: `rtcard ${type === T.id ? 'on' : ''}${premiumLocked(T.id) ? ' locked' : ''}`, 'aria-pressed': type === T.id ? 'true' : 'false',
-        onclick: () => { if (premiumLocked(T.id)) { toast(`${T.label} belum ada di paketmu. Beli paketnya atau VIP, lalu masukkan kode di Control > Premium.`, 5000); return; } type = T.id; paintType(); },
-      }, el('span', { class: 'rttitle', text: T.label }), (T.tier !== 'premium' ? el('span', { class: 'rttier free', text: 'FREE' }) : premiumLocked(T.id) ? el('img', { class: 'pbadge', src: 'assets/premium-badge.webp', alt: 'Premium', title: 'Fitur Premium', draggable: 'false' }) : null), el('span', { class: 'rtbody' }, ...T.about.split('\n').map((l) => el('span', { class: /^[A-Z ]+$/.test(l) ? 'rth' : 'rtp', text: l }))))));
-      typeEl.scrollLeft = sl;
-    };
-    paintType();
-    // pool = id akun yang dicentang, urut sesuai ketukan. Awalnya semua akun yang tidak limit, urut daftar.
-    let pool = accounts.filter((a) => a.status !== 'working').map((a) => a.id);
-    const poolEl = el('div', { class: 'rpool' });
-    const paint = () => {
-      poolEl.replaceChildren(...accounts.map((a) => {
-        const i = pool.indexOf(a.id);
-        const on = i >= 0;
-        return el('button', {
-          type: 'button', class: `rchip ${on ? 'on' : ''}`, 'aria-pressed': on ? 'true' : 'false',
-          onclick: () => { if (on) pool = pool.filter((x) => x !== a.id); else pool.push(a.id); paint(); },
-        },
-          el('span', { class: 'rnum', text: on ? String(i + 1) : '' }),
-          el('span', { class: 'rnm', text: shortName(a.name) + (a.status === 'working' ? ' (limit)' : '') }),
-        );
-      }));
-    };
-    paint();
-    const errEl = el('div', { class: 'hint2 rerr' });
-    const m = modal(
-      el('b', { text: 'Proyek baru' }), nameIn,
-      el('div', { class: 'hint2', text: 'Jenis proyek (geser ke kanan atau kiri):' }), typeEl,
-      el('div', { class: 'hint2', text: 'Ketuk akun yang dipakai. Angka = urutan prioritas. Akun limit atau belum login dilewati.' }), poolEl, errEl,
-      el('div', { class: 'rbtns' },
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Batal', onclick: () => m.remove() }),
-        el('button', {
-          type: 'button', class: 'btn sm rb', text: 'Buat',
-          onclick: async () => {
-            const name = RC.safeName(nameIn.value);
-            if (!name) { errEl.textContent = 'Judul proyek kosong atau tidak valid.'; return; }
-            if (!pool.length) { errEl.textContent = 'Pilih minimal satu akun.'; return; }
-            if (premiumLocked(type)) { errEl.textContent = 'Jenis ini khusus Premium.'; return; }
-            try { const old = await oldOutputs(name); if (old.length) await askCleanOld(old); } catch (_) {}
-            try { await createProject(name, '', pool, type); } catch (e) { errEl.textContent = String((e && e.message) || e); return; }
-            m.remove();
-            await refreshJobs();
-            toast(type === 'doc' ? `Proyek "${name}" dibuat. Isi template di halaman proyek.` : `Proyek "${name}" dibuat. Tulis brief di kolom chat.`, 5000);
-            if (typeof onCreated === 'function') onCreated(name);
-          },
-        }),
-      ),
-    );
+  // Tombol back Android / riwayat: halaman paling atas ditutup
+  window.addEventListener('popstate', () => {
+    const cam = history.state && history.state.cam;
+    if (cam !== 'chat') closeChat(true);
+    if (cam !== 'list' && cam !== 'chat') closeList(true);
+  });
+
+  // ---------- Geser ----------
+  // Halaman utama: geser ke kiri = buka daftar proyek (halaman ikut mengikuti jari). Di daftar proyek atau halaman chat: geser ke kanan dari
+  // tepi kiri atau dari baris atas = mundur satu halaman. Geser hanya dianggap kalau gerakannya jelas mendatar.
+  const EDGE = 36;       // px: lebar zona tepi kiri untuk geser kembali
+  const START = 12;      // px: gerak minimal sebelum arah dikunci
+  let sw = null;         // {x, y, mode:'open'|'close', locked, w, p}
+
+  function swipeBlocked(t) {
+    if (!t || !t.closest) return false;
+    if (t.closest('input, textarea, select, .cmcode, .cpcode, .cropview')) return true;
+    if (document.getElementById('auth')) return true;                         // layar login
+    if (document.querySelector('.rmodal, .rdrawer.open, .hdrawer.open, .rbackdrop.show, .cbackdrop.show, .cside.open')) return true;   // jendela / slide lain terbuka
+    return false;
   }
 
-  function dumpForm() {
-    const urlIn = el('input', { placeholder: 'https://claude.ai/chat/...', autocomplete: 'off' });
-    const sel = el('select', { class: 'tsel' }, ...accounts.map((a) => el('option', { value: a.id, text: shortName(a.name) })));
-    const outEl = el('pre', { class: 'rlog', text: 'Pilih akun pemilik chat, tempel alamat chat yang terpotong limit, lalu Ambil.' });
-    const m = modal(
-      el('b', { text: 'Uji: ambil data percakapan' }),
-      el('div', { class: 'hint2', text: 'Hasilnya disalin ke folder Download (dump-....json). Dari sini terlihat apakah kode sandbox, file, dan teks sebelum limit tersimpan di server.' }),
-      sel, urlIn, outEl,
-      el('div', { class: 'rbtns' },
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => m.remove() }),
-        el('button', { type: 'button', class: 'btn sm rb', text: 'Ambil', onclick: () => dumpChat(sel.value, urlIn.value.trim(), (t) => { outEl.textContent = t; }) }),
-      ),
-    );
-  }
+  document.addEventListener('touchstart', (e) => {
+    sw = null;
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (swipeBlocked(e.target)) return;
+    const top = topPage();
+    // Halaman utama: daftar proyek hanya dibuka lewat gagang di tepi kanan (lihat bagian Gagang di bawah), bukan geser dari mana saja.
+    if (!top) return;
+    if (t.clientX <= EDGE || (e.target.closest && e.target.closest('.cphead'))) sw = { x: t.clientX, y: t.clientY, mode: 'close', locked: false, w: window.innerWidth, p: top };
+  }, { passive: true });
 
-  // ---------- Uji sebelum dipakai penuh ----------
-  // (a) Unggah: lampirkan file uji ke chat baru lewat sentuhan asli + onFilePrompt, TANPA mengirim apa pun.
-  // (b) Unduh: buka chat yang punya kartu zip, klik ikon unduh, lihat apakah zip masuk (nama, ukuran, awalan PK).
-  async function testTransfer(kind, accountId, url, out) {
-    if (!ready()) { out('Butuh APK versi terbaru.'); return; }
-    if (running || (typeof checking !== 'undefined' && checking)) { out('Ada proses lain yang berjalan. Tunggu dulu.'); return; }
-    checking = true;
-    let res;
-    try {
-      if (kind === 'up') {
-        await fs.write('_test/uji-unggah.zip', 'PK-uji-unggah: ini bukan zip sungguhan, hanya file uji.');
-        out('Membuka chat baru di belakang layar, menekan "+", memilih file uji...');
-        res = await g().bait({ accountId, url: CLAUDE_URL, mode: 'uploadtest', uploads: ['_test/uji-unggah.zip'], timeoutMs: 120000 });
-      } else {
-        if (!CHAT_RE.test(url)) { out('Alamat harus berbentuk https://claude.ai/chat/... (chat yang punya kartu zip).'); return; }
-        out('Membuka chat, mencari kartu zip, mengklik unduh...');
-        res = await g().bait({ accountId, url, mode: 'collect', expect: '', timeoutMs: 120000 });
-      }
-    } catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
-    finally { checking = false; }
-    if (res.error) { out('Gagal: ' + (res.error === 'busy' ? 'sesi tersembunyi sedang dipakai.' : res.error)); return; }
-    const lines = [];
-    if (kind === 'up') {
-      lines.push(res.state === 'uploaded' ? 'BERHASIL: file uji terlampir di chat baru (tidak ada yang dikirim).' : 'GAGAL: ' + String(res.text || res.state).slice(0, 400));
-      lines.push('Tampilan sesi: ' + (res.view || '?') + (res.view === 'none' ? ' (tanpa tampilan tersembunyi, sentuhan asli tidak bisa dikirim: beri izin "Tampil di atas aplikasi lain")' : ''));
-    } else {
-      const dl = Array.isArray(res.downloads) ? res.downloads : [];
-      if (res.state === 'collected' && dl.length) {
-        for (const d of dl) lines.push(`BERHASIL: ${d.name} · ${Math.round(d.size / 1024)} KB · ${d.zip ? 'zip valid (PK)' : 'BUKAN zip'}`);
-        const first = dl.find((d) => d.zip);
-        if (first) { try { const r = await g().projExport({ path: first.path, name: 'uji-' + first.name }); lines.push('Disalin ke ' + (r.where || 'Download')); } catch (_) {} }
-        for (const d of dl) await fs.del(d.path).catch(() => {});
-      } else lines.push('GAGAL: ' + String(res.text || res.state).slice(0, 500));
+  document.addEventListener('touchmove', (e) => {
+    if (!sw) return;
+    const t = e.touches[0];
+    const dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+    if (!sw.locked) {
+      if (Math.abs(dy) > START && Math.abs(dy) > Math.abs(dx)) { sw = null; return; }   // gerak tegak = gulir biasa
+      if (Math.abs(dx) < START || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      if ((sw.mode === 'open' && dx > 0) || (sw.mode === 'close' && dx < 0)) { sw = null; return; }
+      sw.locked = true;
+      if (sw.mode === 'open') { prepareList(); sw.p = listPage; }
+      document.body.classList.remove('chat-settled');
+      sw.p.classList.add('drag');
     }
-    if (res.cards) lines.push('Catatan selector: ' + String(res.cards).slice(0, 500));
-    if (res.diag) lines.push('Diagnosa: ' + String(res.diag).slice(0, 300));
-    out(lines.join('\n'));
-  }
+    const w = sw.w;
+    const x = sw.mode === 'open' ? Math.max(0, w + dx) : Math.min(w, Math.max(0, dx));
+    sw.p.style.transform = `translateX(${x}px)`;
+    sw.dx = dx;
+    if (e.cancelable) e.preventDefault();
+  }, { passive: false });
 
-  function transferForm() {
-    const sel = el('select', { class: 'tsel' }, ...accounts.map((a) => el('option', { value: a.id, text: shortName(a.name) })));
-    const urlIn = el('input', { placeholder: 'Uji unduh: tempel https://claude.ai/chat/... (chat dengan kartu zip)', autocomplete: 'off' });
-    const outEl = el('pre', { class: 'rlog', text: 'Uji (a) unggah dan (b) unduh. Keduanya memakai akun yang dipilih. Jalankan dulu sebelum proyek besar.' });
-    const m = modal(
-      el('b', { text: 'Uji file: unggah dan unduh' }), sel, urlIn, outEl,
-      el('div', { class: 'rbtns' },
-        el('button', { type: 'button', class: 'btn sm rb', text: '(a) Uji unggah', onclick: () => testTransfer('up', sel.value, '', (t) => { outEl.textContent = t; }) }),
-        el('button', { type: 'button', class: 'btn sm rb', text: '(b) Uji unduh', onclick: () => testTransfer('down', sel.value, urlIn.value.trim(), (t) => { outEl.textContent = t; }) }),
-      ),
-      el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => m.remove() }),
-    );
+  function endSwipe() {
+    if (!sw || !sw.locked) { sw = null; return; }
+    const s = sw; sw = null;
+    const far = Math.abs(s.dx || 0) > s.w * 0.25;
+    s.p.classList.remove('drag');
+    s.p.style.transform = '';
+    if (s.mode === 'open') { if (far) openList(); }
+    else if (far) { if (s.p === page) closeChat(false); else closeList(false); }
+    else { s.p.classList.add('show'); settle(s.p); }
   }
-
-  function settingsForm() {
-    if (typeof settings === 'undefined') return;
-    const mx = el('input', { type: 'number', min: '1', max: '30', value: String(settings.maxStages || 10), class: 'tsel' });
-    const mk = (label, key) => {
-      const cb = el('input', { type: 'checkbox' });
-      cb.checked = !!settings[key];
-      return { cb, row: el('label', { class: 'hint2' }, cb, ' ' + label) };
-    };
-    const w = mk('Jalankan tahap hanya saat tersambung Wi-Fi', 'relayWifi');
-    const c = mk('Jalankan tahap hanya saat sedang mengisi daya', 'relayCharge');
-    const nb = el('input', { type: 'checkbox' });
-    nb.checked = settings.relayNative !== false;
-    const nbRow = el('label', { class: 'hint2' }, nb, ' Lanjutkan tahap di latar belakang saat layar mati (tanpa menunggu layar menyala)');
-    const mb = el('input', { type: 'number', min: '0', max: '100', value: String(settings.relayMeteredMb != null ? settings.relayMeteredMb : 5), class: 'tsel' });
-    const m = modal(
-      el('b', { text: 'Pengaturan estafet' }),
-      el('div', { class: 'hint2', text: 'Maksimal tahap per proyek (bawaan 10, tahap dijalankan satu per satu):' }), mx, w.row, c.row, nbRow,
-      el('div', { class: 'hint2', text: 'Batas ukuran zip yang boleh diunggah lewat data seluler saat berjalan di latar belakang, dalam MB (0 = tanpa batas, bawaan 5). Di Wi-Fi tidak dibatasi:' }), mb,
-      el('div', { class: 'hint2', text: 'Saat menunggu reset limit tidak ada polling: hanya alarm sistem dan notifikasi persisten.' }),
-      el('div', { class: 'rbtns' },
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Batal', onclick: () => m.remove() }),
-        el('button', { type: 'button', class: 'btn sm rb', text: 'Simpan', onclick: () => {
-          settings.maxStages = RC.clampSteps(mx.value);
-          settings.relayWifi = w.cb.checked; settings.relayCharge = c.cb.checked;
-          settings.relayNative = nb.checked; settings.relayMeteredMb = Math.max(0, Math.min(100, Number(mb.value) || 0));
-          if (typeof saveSettings === 'function') saveSettings();
-          m.remove(); toast('Pengaturan estafet disimpan.');
-        } }),
-      ),
-    );
-  }
-
-  function openDrawer() { if (!drawer) return; refreshJobs(); backdrop.classList.add('show'); drawer.classList.add('open'); }
-  function closeDrawer() { if (!drawer) return; backdrop.classList.remove('show'); drawer.classList.remove('open'); }
+  document.addEventListener('touchend', endSwipe, { passive: true });
+  document.addEventListener('touchcancel', endSwipe, { passive: true });
 
   function build() {
-    backdrop = el('div', { class: 'rbackdrop', onclick: closeDrawer });
-    listEl = el('div', { class: 'rlist' });
-    drawer = el('aside', { class: 'rdrawer', 'aria-label': 'Proyek estafet' },
-      el('div', { class: 'hhead' },
-        el('span', { class: 'htitle', text: 'Proyek estafet' }),
-        el('button', { type: 'button', class: 'hx', text: '✕', 'aria-label': 'Tutup', onclick: closeDrawer }),
-      ),
-      el('div', { class: 'rbtns' },
-        el('button', { type: 'button', class: 'btn sm rb', text: '+ Proyek baru', onclick: () => newProjectForm() }),
-        el('button', { type: 'button', class: 'btn-g rb', text: '🔬 Uji chat', onclick: dumpForm }),
-      ),
-      listEl,
-    );
-    document.body.append(backdrop, drawer);
-    // Tombol pembuka: di bawah baris alat (Cek akun, Auto cek, 🎣, 🌙)
-    const mount = () => {
-      const anchor = document.querySelector('.autohint') || document.querySelector('.tools');
-      if (!anchor || document.getElementById('relayBtn')) return !!anchor;
-      anchor.after(el('button', { id: 'relayBtn', type: 'button', class: 'tbtn relaybtn', text: '📁 Proyek estafet', onclick: openDrawer }));
-      return true;
+    const holdBtn = (text, hint, run) => {
+      const b = el('button', { type: 'button', class: 'tbtn hold chbtn', text, title: hint, 'aria-label': hint });
+      holdPress(b, 1000, run, () => toast(hint));
+      return b;
     };
-    // Tombol "Proyek estafet" di halaman utama tidak dipasang lagi: estafet dibuka dengan geser ke kiri (lihat chat.js). Slide ini tetap ada di kode.
-    void mount;
-    renderList();
+    const busy = () => typeof checking !== 'undefined' && checking;
+    const checkB = el('button', { type: 'button', class: 'tbtn primary chbtn', text: '⟳ Cek akun', 'aria-label': 'Cek semua akun', onclick: () => { if (busy()) toast('Sedang mengecek akun, tunggu sebentar.'); else { toast('Mengecek semua akun...'); checkAll(); } } });
+    const baitB = holdBtn('🎣 Pancing akun', 'Tahan 1 detik: pancing semua akun sekarang, lalu cek', () => { if (busy()) toast('Sedang mengecek akun, tunggu sebentar.'); else { toast('Memancing semua akun...'); baitNow(); } });
+
+    fileIn = el('input', { type: 'file', multiple: 'multiple', accept: 'text/*,.zip,application/zip,.mp3,.srt,.glb,.docx,.doc,.pdf,.pptx,.xlsx,.odt,image/*,.md,.json,.js,.ts,.tsx,.jsx,.py,.java,.kt,.html,.css,.csv,.xml,.yml,.yaml,.txt,.sh,.sql,.c,.cpp,.h,.go,.rs,.php,.rb', hidden: true, onchange: async (e) => { const fl = Array.from(e.target.files || []); e.target.value = ''; if (fl.length) await addInput(fl); } });
+    inEl = el('div', { class: 'cflist' });
+    outEl = el('div', { class: 'cflist' });
+    accEl = el('div', { class: 'cflist caccs' });
+
+    titleEl = el('div', { class: 'cpsel cptit' });
+    logEl = el('pre', { class: 'cplog', text: 'Belum ada proyek.' });
+    actBtn = el('button', { type: 'button', class: 'cpact', text: '▶', onclick: onAct });
+    moreBtn = el('button', { type: 'button', class: 'cnew', text: '⋯', 'aria-label': 'Menu estafet', onclick: onMore });
+    barEl = el('div', { class: 'rbar cpbar' }, el('i', { style: 'width:0%' }));
+    stEl = el('div', { class: 'cpstat', text: '' });
+    msgsEl = el('div', { class: 'cpmsgs', 'aria-live': 'polite' });
+    inputEl = el('textarea', { class: 'cinput', rows: '1', placeholder: 'kolom chat (brief proyek)', 'aria-label': 'Kolom chat: tulis brief proyek baru', autocomplete: 'off' });
+    inputEl.addEventListener('input', autosize);
+    sendBtn = el('button', { type: 'button', class: 'btn sm csend', text: '➤', 'aria-label': 'Buat proyek baru dari brief ini', onclick: onSend });
+
+    const back = el('button', { type: 'button', class: 'cback', 'aria-label': 'Kembali ke halaman utama', onclick: () => closeChat(false) },
+      (() => {
+        const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '2.4'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
+        const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        p.setAttribute('d', 'M19 12H5M11 6l-6 6 6 6');
+        s.append(p);
+        return s;
+      })());
+
+    // Panel file dan akun: laci dari kanan, tertutup secara bawaan supaya halaman chat bersih
+    function openSide() { side.classList.add('open'); sideBd.classList.add('open'); }
+    function closeSide() { side.classList.remove('open'); sideBd.classList.remove('open'); }
+    const panelBtn = el('button', { type: 'button', class: 'cnew cpanelbtn', text: '☰', 'aria-label': 'Buka panel file dan akun', onclick: openSide });
+    const chatCol = el('section', { class: 'cchat', 'aria-label': 'Estafet' },
+      el('div', { class: 'cphead' }, back, titleEl, actBtn, panelBtn, moreBtn),
+      el('div', { class: 'cpinfo' }, barEl, stEl),
+      msgsEl,
+      (cbarEl = el('div', { class: 'cbar' }, inputEl, sendBtn)));
+
+    splitB = el('button', { type: 'button', class: 'tbtn chbtn splitbeat', text: '✂ Pecah tahap', 'aria-label': 'Pecah tahap yang gagal', disabled: true, onclick: async () => { if (!curName) { toast('Pilih proyek dulu.'); return; } try { await R().splitStage(curName); } catch (e) { toast('Pecah tahap gagal: ' + ((e && e.message) || e), 7000); } setTimeout(refreshAll, 300); } });
+    revB = el('button', { type: 'button', class: 'tbtn chbtn revbtn', text: '✎ Revisi', 'aria-label': 'Revisi hasil proyek yang sudah selesai', disabled: true, hidden: true, onclick: () => { closeSide(); onRevise(); } });
+    const sideBd = el('div', { class: 'cdbd', onclick: closeSide });
+    const side = el('aside', { class: 'cside', 'aria-label': 'Panel' },
+      el('div', { class: 'cdhead' }, el('b', { text: 'File dan akun' }), el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': 'Tutup panel', onclick: closeSide })),
+      checkB, baitB, splitB,
+      el('div', { class: 'cpanel' },
+        el('div', { class: 'cptitle' }, el('span', { text: 'Input file' }), el('button', { type: 'button', class: 'cfbtn add', text: '＋', 'aria-label': 'Tambah file input', onclick: () => { if (!curName) toast('Buat atau pilih proyek dulu.'); else fileIn.click(); } })),
+        inEl),
+      el('div', { class: 'cpanel' }, el('div', { class: 'cptitle' }, el('span', { text: 'Output file' })), outEl),
+      revB,
+      el('div', { class: 'cpanel' }, el('div', { class: 'cptitle' }, el('span', { text: 'List akun' })), accEl),
+      fileIn);
+
+    page = el('div', { class: 'chatpage cpchat', role: 'dialog', 'aria-label': 'Halaman chat proyek' }, chatCol, sideBd, side);
+    document.body.append(page);
   }
 
-  async function init() {
-    build();
-    if (!ready()) return;
-    try {
-      if (P.LocalNotifications) P.LocalNotifications.addListener('localNotificationActionPerformed', (ev) => {
-        const x = (ev.notification && ev.notification.extra) || {};
-        if (x.kind === 'relay' && x.project) runJob(x.project);
-      });
-    } catch (_) {}
-    // Alarm reset berbunyi saat aplikasi hidup
-    try { if (g() && g().addListener) g().addListener('relayWake', (ev) => { if (ev && ev.project) runJob(ev.project); }); } catch (_) {}
-    // Job yang terputus karena aplikasi dimatikan sistem: status tersimpan di disk, jadi lanjut dari tahap yang belum punya zip.
-    // Job yang menunggu limit: pasang lagi pewaktu dan alarmnya.
-    const names = (await fs.dirs('')).filter((n) => !n.startsWith('_'));
-    let launch = '';
-    try { launch = ((await g().takeLaunch()) || {}).project || ''; } catch (_) {}
-    for (const n of names) {
-      const j = await loadJob(n);
-      if (!j) continue;
-      if (j.status === 'running') { if (j.timer) { j.timer.mode = ''; j.timer.since = 0; } j.status = 'queued'; j.error = 'Terputus (aplikasi dimatikan sistem). Dilanjutkan dari tahap yang belum selesai.'; await saveJob(j); if (n === launch || j.autoResume) launch = launch || n; }
-      else if (j.status === 'waiting_limit' || j.status === 'waiting_cond') armWake(j);
+  // Halaman daftar proyek: judul, + Proyek baru, kartu proyek
+  function buildList() {
+    const back = el('button', { type: 'button', class: 'cback', 'aria-label': 'Kembali ke halaman utama', onclick: () => closeList(false) },
+      (() => {
+        const sv = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        sv.setAttribute('viewBox', '0 0 24 24'); sv.setAttribute('fill', 'none'); sv.setAttribute('stroke', 'currentColor'); sv.setAttribute('stroke-width', '2.4'); sv.setAttribute('stroke-linecap', 'round'); sv.setAttribute('stroke-linejoin', 'round');
+        const pt = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        pt.setAttribute('d', 'M19 12H5M11 6l-6 6 6 6');
+        sv.append(pt);
+        return sv;
+      })());
+    listEl = el('div', { class: 'cpmsgs cplist' });
+    const col = el('section', { class: 'cchat', 'aria-label': 'Daftar proyek' },
+      el('div', { class: 'cphead' }, back, el('div', { class: 'cpsel cptit', text: 'Proyek estafet' }), el('button', { type: 'button', class: 'btn sm cpnew', text: '+ Proyek baru', onclick: newProject })),
+      listEl);
+    listPage = el('div', { class: 'chatpage projpage', role: 'dialog', 'aria-label': 'Daftar proyek estafet' }, col);
+    document.body.append(listPage);
+  }
+
+  // ---------- Seret-lepas file dari Explorer ----------
+  // Di halaman proyek: file masuk ke Input file proyek itu. Di daftar proyek: lepas di kartu proyek. Aturan jenis, ukuran,
+  // dan jumlah sama dengan tombol ＋ (addInput). Tanpa preventDefault, Chromium akan membuka file menggantikan halaman aplikasi.
+  let dropEl = null, dropText = null, dropT = 0, dropCard = null;
+
+  const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+
+  // { name, card, hint }: name = proyek tujuan ('' = tidak bisa dilepas di sini, hint menjelaskan kenapa)
+  function dropTarget(e) {
+    if (document.querySelector('#auth, #modal, .rmodal, .cmodal, .ansmodal')) return { name: '', hint: 'Tutup jendela ini dulu' };
+    if (shown(page) && curName) return { name: curName, hint: `Lepas untuk menambahkan ke ${curName}` };
+    if (shown(listPage)) {
+      const card = e.target && e.target.closest ? e.target.closest('.pcard') : null;
+      if (card) return { name: card.dataset.name, card, hint: `Lepas untuk menambahkan ke ${card.dataset.name}` };
+      return { name: '', hint: 'Lepas di salah satu kartu proyek' };
     }
-    await refreshJobs();
-    if (launch) setTimeout(() => runJob(launch), 1500);
+    return { name: '', hint: 'Buka proyek dulu, lalu seret file ke sana' };
   }
 
-  window.Relay = {
-    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, collectManual, transferForm, settingsForm, testTransfer,
-    // dipakai halaman estafet (chat.js)
-    ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, copyLogText, exportProject, cleanStages, deleteProject, cancelRun, armWake,
-    isRunning: (n) => !!(running && (!n || running.name === n)),
-    getJobs: () => jobs,
-    statusText,
-  };
-  if (window.Auth && Auth.ready) Auth.ready.then(() => setTimeout(init, 300)); else setTimeout(init, 1500);
+  function dropHide() {
+    clearTimeout(dropT);
+    if (dropEl) dropEl.classList.remove('show');
+    if (dropCard) dropCard.classList.remove('dropon');
+    dropCard = null;
+  }
+
+  function dropShow(t) {
+    if (!dropEl) {
+      dropText = el('b', {});
+      dropEl = el('div', { class: 'dropzone', 'aria-hidden': 'true' }, dropText);
+      document.body.append(dropEl);
+    }
+    dropText.textContent = t.hint;
+    dropEl.classList.toggle('no', !t.name);
+    dropEl.classList.add('show');
+    if (dropCard !== (t.card || null)) {
+      if (dropCard) dropCard.classList.remove('dropon');
+      dropCard = t.card || null;
+      if (dropCard) dropCard.classList.add('dropon');
+    }
+    clearTimeout(dropT);
+    dropT = setTimeout(dropHide, 200);   // dragover berulang selama file masih di atas jendela; berhenti = sudah keluar
+  }
+
+  function onDragOver(e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const t = dropTarget(e);
+    e.dataTransfer.dropEffect = t.name ? 'copy' : 'none';
+    dropShow(t);
+  }
+  document.addEventListener('dragenter', onDragOver);
+  document.addEventListener('dragover', onDragOver);
+  document.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const t = dropTarget(e);
+    dropHide();
+    if (!t.name) { toast(t.hint + '.'); return; }
+    // dataTransfer hanya terbaca selama event ini berjalan: kumpulkan dulu sebelum await apa pun
+    const items = Array.from(e.dataTransfer.items || []).filter((i) => i.kind === 'file');
+    const files = [];
+    let folders = 0;
+    for (const it of items) {
+      const entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+      if (entry && entry.isDirectory) { folders++; continue; }
+      const f = it.getAsFile();
+      if (f) files.push(f);
+    }
+    if (curName !== t.name || !shown(page)) openChat(t.name);
+    if (files.length) await addInput(files);
+    if (folders) toast('Folder tidak bisa ditambahkan. Jadikan zip dulu, lalu seret zipnya.', 6000);
+  });
+
+  // ---------- Tombol ikon aplikasi (kanan bawah): tahan 0,5 detik untuk membuka dua pilihan ----------
+  // 🔮 = halaman Claudex estafet, 💬 = Mode Jawab. Pilihan muncul bergantian dari tombol (gaya tombol Home / Refresh di dalam akun Claude).
+  // Cara pakai: tahan 0,5 detik lalu geser jari ke ikon dan angkat jari, ATAU angkat jari dulu lalu ketuk ikonnya (menu menutup sendiri setelah 4,5 detik).
+  // Ketukan singkat tidak membuka apa-apa. Selama disentuh dan sesaat sesudahnya, lapisan pelindung menutup seluruh halaman utama
+  // supaya tidak ada tombol / kartu di belakangnya yang ikut tertekan (termasuk klik susulan setelah jari diangkat).
+  const HOLD_MS = 500;       // lama menahan sebelum pilihan muncul
+  const MENU_IDLE_MS = 4500; // menu terbuka tanpa disentuh: menutup sendiri
+  const ACT_DIST = 72;       // jarak ikon dari tombol (px)
+  function buildHandle() {
+    if (document.getElementById('pgHandle')) return;
+    const h = el('button', { id: 'pgHandle', type: 'button', class: 'pghandle', 'aria-label': 'Tahan untuk membuka Claudex estafet atau Mode Jawab' }, el('img', { src: 'assets/logo-icon.webp', alt: '', draggable: 'false' }));
+    const shield = el('div', { id: 'pgShield', class: 'pgshield' });
+    // dx, dy = arah ikon dari pusat tombol; delay = jeda munculnya (ms)
+    const ACTS = [
+      { key: 'estafet', icon: '🔮', label: 'Claudex estafet', dx: 0, dy: -1, delay: 0, run: () => openList() },
+      { key: 'jawab', icon: '💬', label: 'Mode Jawab', dx: -1, dy: 0, delay: 70, run: () => toast('⚠️ Fitur masih dalam tahap pengembangan.', 3500) },   // sementara: Mode Jawab (AnswerMode.open) dinonaktifkan
+    ];
+    const actEls = ACTS.map((a) => {
+      const b = el('button', { type: 'button', class: 'pgact', 'aria-label': a.label, title: a.label, text: a.icon });
+      b.dataset.act = a.key;
+      return b;
+    });
+    document.body.append(shield, ...actEls, h);
+
+    let d = null;      // { id, x0, y0 }
+    let holdT = 0, pressT = 0, idleT = 0;
+    let menuOpen = false;
+    const hold = (ms) => { shield.classList.add('on', 'keep'); clearTimeout(holdT); holdT = setTimeout(() => { if (!menuOpen) shield.classList.remove('on', 'keep'); }, ms); };
+    const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+    const hot = (key) => actEls.forEach((b) => b.classList.toggle('hot', b.dataset.act === key));
+
+    function openMenu() {
+      if (menuOpen) return;
+      menuOpen = true;
+      shield.classList.add('on', 'keep');
+      const r = h.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      ACTS.forEach((a, i) => {
+        const b = actEls[i];
+        b.style.left = (cx - 24) + 'px';
+        b.style.top = (cy - 24) + 'px';
+        b.style.setProperty('--dx', a.dx * ACT_DIST + 'px');
+        b.style.setProperty('--dy', a.dy * ACT_DIST + 'px');
+        b.style.transitionDelay = a.delay + 'ms';
+        b.classList.add('show');
+      });
+      try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {}
+      armIdle();
+    }
+    function closeMenu() {
+      if (!menuOpen) return;
+      menuOpen = false;
+      clearTimeout(idleT);
+      hot('');
+      actEls.forEach((b, i) => { b.style.transitionDelay = (i * 30) + 'ms'; b.classList.remove('show'); });
+      hold(500);
+    }
+    function armIdle() { clearTimeout(idleT); idleT = setTimeout(closeMenu, MENU_IDLE_MS); }
+    function pick(key) {
+      const a = ACTS.find((x) => x.key === key);
+      if (!a) return;
+      closeMenu();
+      setTimeout(() => a.run(), 120);   // beri waktu animasi menutup mulai, lalu buka halamannya
+    }
+    const under = (e) => { const t = document.elementFromPoint(e.clientX, e.clientY); const b = t && t.closest && t.closest('.pgact'); return b ? b.dataset.act : ''; };
+
+    h.addEventListener('pointerdown', (e) => {
+      if (d || topPage() || swipeBlocked(h)) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      d = { id: e.pointerId, x0: e.clientX, y0: e.clientY };
+      try { h.setPointerCapture(e.pointerId); } catch (_) {}
+      hold(5000);
+      h.classList.add('held');
+      clearTimeout(pressT);
+      pressT = setTimeout(() => { if (d && !menuOpen) { h.classList.remove('held'); openMenu(); } }, HOLD_MS);
+      stop(e);
+    });
+    h.addEventListener('pointermove', (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      stop(e);
+      if (menuOpen) { hot(under(e)); armIdle(); }
+      else if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 24) clearTimeout(pressT);   // digeser sebelum 0,5 detik: bukan tahan
+    });
+    const finish = (e, cancelled) => {
+      if (!d || e.pointerId !== d.id) return;
+      const s = d; d = null;
+      clearTimeout(pressT);
+      try { h.releasePointerCapture(s.id); } catch (_) {}
+      h.classList.remove('held');
+      hold(500);   // klik susulan setelah jari diangkat jatuh ke lapisan ini, bukan ke tombol di belakangnya
+      stop(e);
+      if (menuOpen) {
+        const k = cancelled ? '' : under(e);
+        if (k) pick(k); else { hot(''); armIdle(); }   // jari diangkat di tempat lain: menu tetap terbuka, ikonnya bisa diketuk
+        return;
+      }
+      if (!cancelled && Math.hypot(e.clientX - s.x0, e.clientY - s.y0) <= 24) toast('Tahan 0,5 detik untuk memilih 🔮 atau 💬', 2200);
+    };
+    h.addEventListener('pointerup', (e) => finish(e, false));
+    h.addEventListener('pointercancel', (e) => finish(e, true));
+    h.addEventListener('click', stop);
+    h.addEventListener('contextmenu', (e) => e.preventDefault());
+    actEls.forEach((b) => {
+      b.addEventListener('click', (e) => { stop(e); if (menuOpen) pick(b.dataset.act); });
+      b.addEventListener('contextmenu', (e) => e.preventDefault());
+    });
+    // Mouse (Windows): arahkan kursor ke tombol, menu langsung terbuka tanpa klik-tahan. Menutup sendiri sesaat setelah kursor pergi.
+    // Hanya untuk pointerType "mouse": sentuhan di HP tetap tahan 0,5 detik seperti biasa.
+    let hoverT = 0;
+    const isMouse = (e) => e.pointerType !== 'touch' && e.pointerType !== 'pen';
+    const hoverKeep = () => clearTimeout(hoverT);
+    // Kursor meninggalkan tombol navigasi (dan ikon pilihan): ikon langsung menciut masuk lagi (jeda 120 ms hanya untuk menyeberangi celah ke ikon).
+    // Muncul lagi hanya saat kursor diarahkan ke tombol navigasi.
+    const hoverLeave = () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (menuOpen && !d) closeMenu(); }, 120); };
+    h.addEventListener('pointerenter', (e) => { if (!isMouse(e)) return; hoverKeep(); if (!menuOpen && !d && !topPage()) openMenu(); });
+    h.addEventListener('pointerleave', (e) => { if (isMouse(e)) hoverLeave(); });
+    h.addEventListener('pointermove', (e) => { if (isMouse(e) && menuOpen && !d) { hoverKeep(); armIdle(); } });
+    actEls.forEach((b) => {
+      b.addEventListener('pointerenter', (e) => { if (isMouse(e)) { hoverKeep(); armIdle(); hot(b.dataset.act); } });
+      b.addEventListener('pointerleave', (e) => { if (isMouse(e)) { hot(''); hoverLeave(); } });
+    });
+    // Ketuk di luar ikon saat menu terbuka: menu menutup
+    shield.addEventListener('click', (e) => { stop(e); closeMenu(); });
+    shield.addEventListener('pointerdown', (e) => { stop(e); if (menuOpen) closeMenu(); });
+    shield.addEventListener('pointerup', stop);
+    // Halaman lain terbuka (estafet, modal, dll.): menu ikut menutup
+    new MutationObserver(() => { if (menuOpen && (document.body.classList.contains('chat-open') || document.querySelector('#modal, #auth, .ansmodal'))) closeMenu(); })
+      .observe(document.body, { attributes: true, attributeFilter: ['class'], childList: true });
+  }
+  buildHandle();
+  window.ChatPage = { open: openList, close: closeList };
 })();
