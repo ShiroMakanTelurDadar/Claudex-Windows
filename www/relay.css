@@ -52,7 +52,9 @@
 .rerr { color: #fca5a5; min-height: 1em; }
 
 /* Pilih akun proyek baru: gelembung, ketuk = centang. Angka = urutan prioritas. */
-.rpool { display: flex; flex-direction: column; gap: 6px; }
+/* Daftar akun: tingginya dibatasi dan digulir di tempat, supaya kartu jenis proyek di atasnya selalu tampil penuh */
+.rpool { display: flex; flex-direction: column; gap: 6px; flex: 0 1 auto; min-height: 96px; max-height: clamp(96px, 22vh, 190px); overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; scrollbar-width: thin; }
+.rpool .rchip { flex: none; }
 .rchip {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border-radius: 999px; text-align: left;
   color: inherit; font-size: 14px; border: 1.5px solid var(--line); background: rgba(var(--ink-rgb), .55);
@@ -81,9 +83,10 @@
 .rtypes {
   display: flex; flex-wrap: nowrap; gap: 10px; align-items: stretch;
   overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch; padding: 16px 2px 10px; scrollbar-width: thin;   /* ruang atas untuk lencana premium */
+  -webkit-overflow-scrolling: touch; padding: 16px 2px 10px; scrollbar-width: thin; flex: none;   /* ruang atas untuk lencana premium; flex none = tidak ikut menyusut, kartu tampil penuh */
 }
 .rtcard {
+  flex-shrink: 0; height: auto;
   display: flex; flex-direction: column; gap: 8px; padding: 8px; text-align: left; color: inherit; min-width: 0;
   position: relative; flex: 0 0 74%; max-width: 280px; scroll-snap-align: start;
   border: 2px solid rgba(var(--sky-rgb), .6); border-radius: 4px; background: rgba(var(--ink-rgb), .35);
