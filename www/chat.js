@@ -397,6 +397,8 @@
         if (fin) {
           kids.push(el('div', { class: 'cfnone', text: finLabel }), fileRow(fin, 'out'));
           kids.push(el('button', { type: 'button', class: 'btn sm cfbig', text: '↓ Unduh', 'aria-label': 'Unduh hasil akhir ke penyimpanan perangkat', onclick: () => exportOne(fin.path) }));
+          // Claudex vid di Windows: ekstrak zip proyek ke folder Download\Claudex supaya render.bat bisa diklik dua kali
+          if (canExtract() && fin.path === lastZip) kids.push(el('button', { type: 'button', class: 'btn sm cfbig', text: '📂 Ekstrak', 'aria-label': 'Ekstrak zip proyek video ke folder Download', onclick: () => extractOne(fin.path) }));
         }
         if (rest.length) {
           if (fin) {
@@ -568,6 +570,43 @@
       if (cleaned) refreshFiles();
       showSaved(res || {}, path);
     } catch (e) { toast('Gagal menyimpan file: ' + ((e && e.message) || e), 8000); }
+  }
+
+  // Tombol Ekstrak hanya ada di proyek Claudex vid yang selesai, dan hanya bila aplikasi (Windows) punya projExtract
+  function canExtract() {
+    const x = (typeof P !== 'undefined' && P.GeckoBrowser) || null;
+    return !!(x && x.projExtract && x.openFolder && job && job.type === 'shiro' && job.status === 'done');
+  }
+
+  async function extractOne(path) {
+    const x = (typeof P !== 'undefined' && P.GeckoBrowser) || null;
+    try {
+      if (!x || !x.projExtract) throw new Error('fitur ekstrak hanya ada di aplikasi Windows');
+      toast('Mengekstrak ' + path + ' ...', 3000);
+      const res = await x.projExtract({ path: jp('Out/' + path), folder: curName });
+      showExtracted(res || {});
+    } catch (e) { toast('Gagal mengekstrak: ' + ((e && e.message) || e), 8000); }
+  }
+
+  // Kotak setelah ekstrak: lokasi, ada/tidaknya render.bat, tombol Buka folder
+  function showExtracted(res) {
+    const r = R();
+    const x = (typeof P !== 'undefined' && P.GeckoBrowser) || null;
+    if (!r || !x) return;
+    const kb = res.size ? (res.size >= 1048576 ? (res.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(res.size / 1024)) + ' KB') : '';
+    const act = (fn, label) => async () => { try { await fn(); } catch (e) { toast(label + ': ' + ((e && e.message) || e), 6000); } };
+    const m = r.modal(
+      el('b', { text: '✓ Proyek diekstrak' }),
+      el('div', { class: 'cfnone', text: `${res.where || ''}${res.files ? ` · ${res.files} file` : ''}${kb ? ' · ' + kb : ''}` }),
+      el('div', { class: 'cfnone', text: res.render
+        ? 'Klik dua kali render.bat di folder itu. Sebelumnya taruh narration.mp3 dan narration.srt di folder public (dan model/animasi yang diminta KEBUTUHAN_ASET).'
+        : 'render.bat tidak ada di zip ini (dibuat skill shirovideo v2.5 ke atas). Jalankan manual: npm install, npm run prep, npm run render.' }),
+      res.skipped ? el('div', { class: 'cfnone', text: `${res.skipped} entri dilewati karena nama tidak aman.` }) : el('div'),
+      el('div', { class: 'rbtns' },
+        el('button', { type: 'button', class: 'btn sm rb', text: 'Buka folder', onclick: act(() => x.openFolder({ where: res.where }), 'Buka folder') }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => m.remove() }),
+      ),
+    );
   }
 
   // Kotak setelah file tersimpan: lokasi + Buka / Bagikan / Folder Download
