@@ -41,7 +41,7 @@
   const accs = () => (typeof accounts !== 'undefined' ? accounts : []);
   const jp = (rest) => `${curName}/${rest}`;
   // Form aset: proyek Claudex vid yang sudah selesai dan sedang tidak berjalan
-  const assetMode = () => !!(job && job.type === 'shiro' && job.plan && job.status === 'done' && !running());
+  const assetMode = () => !!(job && job.type === 'shiro' && job.plan && (job.status === 'done' || job.status === 'waiting_assets') && !running());
   const running = () => !!(R() && R().isRunning && R().isRunning(curName));
   const hhmm = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
@@ -86,6 +86,8 @@
       case 'stage-fail': return `Langkah ${o.tag} gagal di ${shortName(o.account || '')} (tanpa zip).`;
       case 'no-zip': return `Langkah ${o.tag}: zip belum terunduh (percobaan ${o.try}).`;
       case 'cancelled': return 'Dibatalkan.';
+      case 'wait-assets': return 'Jeda: naskah dan narasi sudah jadi. Menunggu aset dari kamu.';
+      case 'assets-skip': return 'Lanjut tanpa aset.';
       case 'done': return `Proyek selesai${o.total ? ` · total ${RC.fmtDur(o.total)} (kerja ${RC.fmtDur(o.work)}${o.wait >= 1000 ? ', tunggu limit ' + RC.fmtDur(o.wait) : ''})` : ''}.`;
       case 'failed': return 'Gagal: ' + (o.msg || '');
       case 'error': return 'Error: ' + (o.msg || '');
@@ -150,8 +152,9 @@
     // Claudex vid selesai: form Asset Video (daftar aset dari zip hasil akhir). Dikirim lewat tombol ➤, bukan ▶.
     if (assetMode() && window.AssetForm) {
       try {
-        const zip = job.plan.steps[job.plan.steps.length - 1].zip;
-        if ((await fs.list(jp('Out'))).some((f) => f.path === zip)) kids.push(window.AssetForm.node({ name: curName, zip }));
+        const gate = job.status === 'waiting_assets';
+        const zip = (gate ? job.plan.steps.find((s) => s.gate) : job.plan.steps[job.plan.steps.length - 1]).zip;
+        if ((await fs.list(jp('Out'))).some((f) => f.path === zip)) kids.push(window.AssetForm.node({ name: curName, zip, gate }));
       } catch (_) { /* tanpa form kalau zip tidak terbaca */ }
     }
     if (running() && !finished) {
@@ -583,7 +586,7 @@
     try {
       if (!x || !x.projExtract) throw new Error('fitur ekstrak hanya ada di aplikasi Windows');
       toast('Mengekstrak ' + path + ' ...', 3000);
-      const res = await x.projExtract({ path: jp('Out/' + path), folder: curName });
+      const res = await x.projExtract({ path: jp('Out/' + path), folder: curName, assets: ((job && job.assets) || []).map((p) => jp(p)) });
       showExtracted(res || {});
     } catch (e) { toast('Gagal mengekstrak: ' + ((e && e.message) || e), 8000); }
   }
@@ -601,6 +604,8 @@
       el('div', { class: 'cfnone', text: res.render
         ? 'Klik dua kali render.bat di folder itu. Sebelumnya taruh narration.mp3 dan narration.srt di folder public (dan model/animasi yang diminta KEBUTUHAN_ASET).'
         : 'render.bat tidak ada di zip ini (dibuat skill shirovideo v2.5 ke atas). Jalankan manual: npm install, npm run prep, npm run render.' }),
+      res.assets ? el('div', { class: 'cfnone', text: `${res.assets} file aset asli sudah dipasang ke folder public.` }) : el('div'),
+      res.assetsMissed && res.assetsMissed.length ? el('div', { class: 'cfnone', text: `Tidak terpasang, salin manual: ${res.assetsMissed.join(', ')}` }) : el('div'),
       res.skipped ? el('div', { class: 'cfnone', text: `${res.skipped} entri dilewati karena nama tidak aman.` }) : el('div'),
       el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn sm rb', text: 'Buka folder', onclick: act(() => x.openFolder({ where: res.where }), 'Buka folder') }),
