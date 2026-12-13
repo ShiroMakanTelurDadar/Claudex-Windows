@@ -1077,7 +1077,128 @@
     return { list: kept, removed };
   }
 
+  // ---------- Form aset Claudex vid: baca zip hasil akhir, daftar kebutuhan aset ----------
+  // Baca daftar entri zip (direktori pusat). Mengembalikan [{name, method, csize, usize, off}]; [] kalau bukan zip.
+  function zipEntries(u8) {
+    const out = [];
+    if (!u8 || u8.length < 22) return out;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let e = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65535); i--) { if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; } }
+    if (e < 0) return out;
+    const n = dv.getUint16(e + 10, true);
+    let p = dv.getUint32(e + 16, true);
+    const td = new TextDecoder('utf-8');
+    for (let k = 0; k < n && p + 46 <= u8.length; k++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+      out.push({
+        name: td.decode(u8.subarray(p + 46, p + 46 + nl)), method: dv.getUint16(p + 10, true),
+        csize: dv.getUint32(p + 20, true), usize: dv.getUint32(p + 24, true), off: dv.getUint32(p + 42, true),
+      });
+      p += 46 + nl + xl + cl;
+    }
+    return out;
+  }
+  // Isi satu entri (Uint8Array). Metode 0 = simpan, 8 = deflate (lewat DecompressionStream).
+  async function zipRead(u8, ent) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const o = ent.off;
+    if (dv.getUint32(o, true) !== 0x04034b50) throw new Error('entri zip rusak');
+    const start = o + 30 + dv.getUint16(o + 26, true) + dv.getUint16(o + 28, true);
+    const raw = u8.subarray(start, start + ent.csize);
+    if (ent.method === 0) return raw;
+    if (ent.method !== 8) throw new Error('metode zip tidak didukung: ' + ent.method);
+    const ds = new DecompressionStream('deflate-raw');
+    const w = ds.writable.getWriter();
+    w.write(raw); w.close();
+    return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+  }
+  const baseName = (n) => String(n || '').split('/').pop();
+  const ASSET_EXT = {
+    model: ['glb', 'gltf', 'vrm', 'pmx'],
+    anim: ['fbx', 'bvh'],
+    audio: ['mp3', 'wav', 'ogg', 'm4a', 'srt', 'vtt'],
+    other: ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'ttf', 'otf'],
+  };
+  const ASSET_RE = /[\w\-.()\/\\]+\.(glb|gltf|vrm|pmx|fbx|bvh|mp3|wav|ogg|m4a|srt|vtt|png|jpe?g|webp|mp4|ttf|otf)\b/gi;
+  function assetGroup(file) {
+    const ext = String(file).split('.').pop().toLowerCase();
+    for (const k of Object.keys(ASSET_EXT)) if (ASSET_EXT[k].indexOf(ext) >= 0) return k;
+    return 'other';
+  }
+  // Teks KEBUTUHAN_ASET + README -> {model:[], anim:[], audio:[], other:[]}, tiap butir {file, desc, optional}.
+  // KEBUTUHAN_ASET adalah sumber utama (semua jenis file aset). README hanya menambah file model/animasi/suara yang disebut dalam kalimat
+  // tentang kebutuhan / penempatan aset dan belum ada di zip. Tidak tergantung susunan baris: yang dicari nama file bertitik.
+  function parseAssetNeeds(needsTxt, readmeTxt, zipNames) {
+    const res = { model: [], anim: [], audio: [], other: [] };
+    const seen = new Map();
+    const inZip = new Set((zipNames || []).map((n) => baseName(n).toLowerCase()));
+    const add = (file, desc, optional, fromReadme) => {
+      const f = baseName(String(file).replace(/\\/g, '/'));
+      const key = f.toLowerCase();
+      const grp = assetGroup(f);
+      if (fromReadme && (grp === 'other' || inZip.has(key))) return;
+      const cur = seen.get(key);
+      if (cur) { if (!cur.desc && desc) cur.desc = desc; if (!optional) cur.optional = false; return; }
+      const it = { file: f, desc: desc || '', optional: !!optional };
+      seen.set(key, it); res[grp].push(it);
+    };
+    const clean = (line, tok) => String(line)
+      .replace(tok, ' ').replace(/\(\s*(opsional|optional)\s*\)|\[\s*(opsional|optional)\s*\]|\b(opsional|optional)\b/gi, ' ')
+      .replace(/[\[\]()`*_|]/g, ' ').replace(/^[\s\-•·>\d.:)]+/, '').replace(/[\s:=\-–—>→,;]+$/, '').replace(/\s+/g, ' ').trim();
+    const scan = (txt, fromReadme) => {
+      for (const line of String(txt || '').split(/\r?\n/)) {
+        if (fromReadme && !/(aset|asset|butuh|perlu|wajib|taruh|letak|pasang|simpan|salin|copy|place|put|needs?)/i.test(line)) continue;
+        const toks = line.match(ASSET_RE);
+        if (!toks) continue;
+        const opt = /\b(opsional|optional)\b/i.test(line);
+        for (const t of toks) add(t, toks.length === 1 ? clean(line, t) : '', opt, fromReadme);
+      }
+    };
+    scan(needsTxt, false);
+    scan(readmeTxt, true);
+    for (const k of Object.keys(res)) res[k].sort((a, b) => (a.optional - b.optional));
+    return res;
+  }
+  // Cari isi teks yang dibutuhkan form dari zip hasil akhir: KEBUTUHAN_ASET, README, narasi. Tahan galat tiap entri.
+  async function readAssetInfo(u8) {
+    const ents = zipEntries(u8).filter((e) => !/\/$/.test(e.name));
+    const pick = (re, ex) => ents.filter((e) => re.test(baseName(e.name)) && !(ex && ex.test(baseName(e.name)))).sort((a, b) => a.name.split('/').length - b.name.split('/').length || a.name.length - b.name.length);
+    const txt = async (e) => { try { return new TextDecoder('utf-8').decode(await zipRead(u8, e)); } catch (_) { return ''; } };
+    const needsE = pick(/^KEBUTUHAN_ASET.*\.txt$/i)[0];
+    const readmeE = pick(/^README(\.md|\.txt)?$/i)[0];
+    const narrE = pick(/(narasi|narration|naskah|narrat|script).*\.txt$/i, /^(KEBUTUHAN|LANJUT|README)/i)[0];
+    const needs = needsE ? await txt(needsE) : '';
+    const readme = readmeE ? await txt(readmeE) : '';
+    const narr = narrE ? await txt(narrE) : '';
+    return {
+      needs, readme, narrName: narrE ? baseName(narrE.name) : '', narr,
+      needsName: needsE ? baseName(needsE.name) : '', readmeName: readmeE ? baseName(readmeE.name) : '',
+      groups: parseAssetNeeds(needs, readme, ents.map((e) => e.name)),
+    };
+  }
+  // Tahap aset: tambahan di ujung rencana, melampirkan zip hasil akhir + file aset dari pemilik proyek.
+  const ASSET_NOTE_MAX = 600;
+  function assetStep(index, files, missing, note, n) {
+    const list = files.map((f) => '- ' + f).join('\n');
+    const miss = (missing || []).length ? '\nAset wajib yang belum dikirim (pakai placeholder yang sudah ada, jangan dikarang): ' + missing.join(', ') + '.' : '';
+    const nt = String(note || '').trim().slice(0, ASSET_NOTE_MAX);
+    return {
+      id: 's' + (index + 1),
+      title: `Pasang aset ${n}`,
+      instructions: `PASANG ASET dari pemilik proyek. Selain zip hasil akhir, chat ini melampirkan file aset berikut (nama file asli, jangan diganti):\n${list}${miss}\n` +
+        'Pasang tiap file ke lokasi yang dibaca proyek sesuai KEBUTUHAN_ASET dan README di dalam zip (public/models, public/animations, public/audio, dst.). Gunakan skrip skill bila ada (mis. pasang_aset / build_project.py). ' +
+        'Perbarui daftar KEBUTUHAN_ASET (aset yang sudah terpasang dicentang; yang masih kurang tetap ditulis) dan sinkronkan timing / subtitle bila narasi atau srt baru terpasang. Jangan mengubah hal lain.' +
+        (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
+      zip: stageName(index),
+      revision: true,
+      assets: files.slice(),
+    };
+  }
+
   const api = {
+    zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
