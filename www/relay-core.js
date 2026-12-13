@@ -1148,11 +1148,30 @@
       .replace(tok, ' ').replace(/\(\s*(opsional|optional)\s*\)|\[\s*(opsional|optional)\s*\]|\b(opsional|optional)\b/gi, ' ')
       .replace(/[\[\]()`*_|]/g, ' ').replace(/^[\s\-•·>\d.:)]+/, '').replace(/[\s:=\-–—>→,;]+$/, '').replace(/\s+/g, ' ').trim();
     const scan = (txt, fromReadme) => {
-      for (const line of String(txt || '').split(/\r?\n/)) {
+      let lines = String(txt || '').split(/\r?\n/);
+      let mode = '';   // '' = wajib | 'opt' = opsional | 'skip' = sudah ada / dibuat otomatis (judul bagian di KEBUTUHAN_ASET)
+      if (!fromReadme) {
+        // Hanya bagian "1. DAFTAR ASET" (bagian lain berisi langkah-langkah yang menyebut nama file lagi). Tanpa judul itu: seluruh teks.
+        const st = lines.findIndex((l) => /^\s*1\.\s+DAFTAR\b/i.test(l));
+        if (st >= 0) {
+          let en = lines.findIndex((l, i) => i > st && /^\s*\d+\.\s+\S/.test(l));
+          if (en < 0) en = lines.length;
+          lines = lines.slice(st + 1, en);
+        }
+      }
+      for (const line of lines) {
         if (fromReadme && !/(aset|asset|butuh|perlu|wajib|taruh|letak|pasang|simpan|salin|copy|place|put|needs?)/i.test(line)) continue;
         const toks = line.match(ASSET_RE);
-        if (!toks) continue;
-        const opt = /\b(opsional|optional)\b/i.test(line);
+        if (!toks) {
+          if (!fromReadme && /:\s*$/.test(line)) {
+            if (/\b(opsional|optional)\b/i.test(line)) mode = 'opt';
+            else if (/(sudah ada|dibuat otomatis|otomatis|included|generated)/i.test(line)) mode = 'skip';
+            else mode = '';
+          }
+          continue;
+        }
+        if (!fromReadme && (mode === 'skip' || /^\s*\[x\]/i.test(line))) continue;
+        const opt = mode === 'opt' || /\b(opsional|optional)\b/i.test(line);
         for (const t of toks) add(t, toks.length === 1 ? clean(line, t) : '', opt, fromReadme);
       }
     };
@@ -1168,7 +1187,9 @@
     const txt = async (e) => { try { return new TextDecoder('utf-8').decode(await zipRead(u8, e)); } catch (_) { return ''; } };
     const needsE = pick(/^KEBUTUHAN_ASET.*\.txt$/i)[0];
     const readmeE = pick(/^README(\.md|\.txt)?$/i)[0];
-    const narrE = pick(/(narasi|narration|naskah|narrat|script).*\.txt$/i, /^(KEBUTUHAN|LANJUT|README)/i)[0];
+    // Teks narasi untuk Fish Audio: narasi_fishaudio > narasi > narration > naskah > script (yang lebih spesifik menang)
+    const narrRank = (n) => { n = baseName(n).toLowerCase(); return /fish/.test(n) ? 0 : /narasi/.test(n) ? 1 : /narrat/.test(n) ? 2 : /naskah/.test(n) ? 3 : 4; };
+    const narrE = pick(/(narasi|narration|naskah|narrat|script).*\.txt$/i, /^(KEBUTUHAN|LANJUT|README)/i).sort((x, y) => narrRank(x.name) - narrRank(y.name))[0];
     const needs = needsE ? await txt(needsE) : '';
     const readme = readmeE ? await txt(readmeE) : '';
     const narr = narrE ? await txt(narrE) : '';
