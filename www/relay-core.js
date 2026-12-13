@@ -133,6 +133,35 @@
     return { ok: true, plan: { summary: String(raw.summary || '').trim().slice(0, SUMMARY_MAX), steps } };
   }
 
+  // Nomor dan nama zip mengikuti posisi. Hanya dipakai untuk tahap yang belum punya zip.
+  const renumber = (steps) => steps.map((s, i) => Object.assign({}, s, { id: 's' + (i + 1), zip: stageName(i) }));
+
+  // ---------- Jeda aset (Claudex vid, Windows) ----------
+  // Tahap pertama hanya menulis naskah, narasi, dan daftar kebutuhan aset. Sesudahnya aplikasi berhenti menunggu form aset.
+  function addGateStep(steps) {
+    return renumber([{
+      gate: true,
+      title: 'Naskah, narasi, kebutuhan aset',
+      instructions: 'HANYA siapkan bahan teks sesuai brief: buka ruang kerja (build_project.py init), lalu tulis plan/brief.md, plan/narasi_fishaudio.txt, plan/scenes.json, dan plan/naskah_<slug>.txt (validasi dengan skrip skill). ' +
+        'Buat KEBUTUHAN_ASET_<slug>.txt (make_asset_list.py, pakai --extra untuk model / animasi baru) DI DALAM folder proyek supaya ikut zip. ' +
+        'JANGAN menulis kode topik, pose, kamera, atau scene 3D. Aplikasi akan berhenti setelah tahap ini supaya pemilik proyek membuat suara narasi dan menambahkan aset.',
+    }].concat(steps));
+  }
+  // Disisipkan tepat setelah tahap jeda kalau pemilik proyek mengirim aset
+  function installStep(files, missing, note) {
+    const list = files.map((f) => '- ' + f).join('\n');
+    const miss = (missing || []).length ? '\nAset wajib yang belum dikirim (pakai placeholder, jangan dikarang): ' + missing.join(', ').slice(0, 300) + '.' : '';
+    const nt = String(note || '').trim().slice(0, ASSET_NOTE_MAX);
+    return {
+      title: 'Pasang dan periksa aset',
+      instructions: `Chat ini melampirkan zip tahap sebelumnya dan aset pemilik proyek:\n${list.slice(0, 700)}${miss}\n` +
+        'Model GLB / VRM yang besar adalah versi ringan (hanya tekstur dikecilkan); aplikasi menimpanya dengan file asli saat ekstrak. File *.info.txt = model yang tidak diunggah, isinya daftar nama tulang / morph / animasi. ' +
+        'Periksa tiap model (tulang, morph, animasi, ukuran, arah hadap) dan catat di plan/aset.md; tahap berikutnya memakai nama dari catatan itu. Pasang file ke public/ sesuai KEBUTUHAN_ASET, sesuaikan timing dan subtitle dengan durasi mp3 dan isi srt. ' +
+        'WAJIB tulis aset_peta.json di akar proyek: {"nama file asli": "public/..."} untuk SETIAP aset (untuk *.info.txt pakai nama tanpa .info.txt). Model besar jangan dimasukkan ke zip.' +
+        (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
+    };
+  }
+
   // Ganti satu tahap dengan beberapa tahap lebih kecil. Total tahap tidak boleh melebihi max. Tahap setelahnya dinomori ulang (zip lama belum ada, jadi aman).
   function applySplit(plan, stepIndex, md, maxSteps) {
     const max = clampSteps(maxSteps || MAX_STEPS);
@@ -141,7 +170,14 @@
     const total = plan.steps.length - 1 + r.plan.steps.length;
     if (total > max) return { ok: false, err: `hasil pecahan membuat total ${total} tahap (maksimal ${max})` };
     const raw = plan.steps.slice(0, stepIndex).concat(r.plan.steps, plan.steps.slice(stepIndex + 1));
-    const steps = raw.map((s, i) => Object.assign({}, s, { id: 's' + (i + 1), zip: stageName(i) }));
+    // Tahap pengganti mewarisi lampiran aset; tanda jeda pindah ke pecahan terakhir
+    const old = plan.steps[stepIndex] || {};
+    const n = r.plan.steps.length;
+    for (let k = 0; k < n; k++) {
+      if (old.assetPaths) raw[stepIndex + k] = Object.assign({}, raw[stepIndex + k], { assetPaths: old.assetPaths.slice() });
+      if (old.gate && k === n - 1) raw[stepIndex + k] = Object.assign({}, raw[stepIndex + k], { gate: true });
+    }
+    const steps = renumber(raw);
     return { ok: true, plan: Object.assign({}, plan, { steps }) };
   }
 
@@ -633,6 +669,7 @@
       'Syarat rencana:',
       ...syarat,
       o.hint ? '\n' + o.hint : '',
+      o.gate ? '- Tahap pertama (brief, naskah, narasi, kebutuhan aset) sudah dibuat aplikasi. JANGAN merencanakannya; rencana dimulai dari pekerjaan sesudah aset diterima.' : '',
     ].filter((x) => x !== '').join('\n');
   }
 
@@ -1219,7 +1256,7 @@
   }
 
   const api = {
-    zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
+    renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
