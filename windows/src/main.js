@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const { pathToFileURL, fileURLToPath } = require('url');
 const { createUpdater } = require('./updater');
+const { extractZip } = require('./unzip');
 
 const APP_ID = 'com.claudex.app';
 const EXT_VERSION = '1.33';
@@ -675,6 +676,28 @@ const plugins = {
       fs.copyFileSync(f, out);
       const ext = path.extname(name).slice(1).toLowerCase();
       return { where: out, uri: pathToFileURL(out).toString(), size: fs.statSync(out).size, mime: MIME[ext] || 'application/octet-stream' };
+    },
+    // Ekstrak zip proyek (Out/) ke Download\Claudex\<proyek>\<nama zip>. Folder selalu baru (nama unik), tidak menimpa hasil ekstrak lama.
+    projExtract: (a) => {
+      const f = projFile(a.path);
+      if (!fs.existsSync(f) || !fs.statSync(f).isFile()) throw new Error('file tidak ada');
+      if (!/\.zip$/i.test(f)) throw new Error('bukan file zip');
+      const sub = safeFolder(a.folder);
+      const base = safeFolder(path.basename(f).replace(/\.zip$/i, '')) || 'hasil';
+      const parent = path.join(downloadsDir(), 'Claudex', sub);
+      fs.mkdirSync(parent, { recursive: true });
+      const dest = uniquePath(parent, base);
+      const r = extractZip(f, dest);
+      return { where: r.root, files: r.files, size: r.bytes, skipped: r.skipped.length, render: r.render };
+    },
+    // Buka folder di Explorer. Hanya folder di bawah Download\Claudex.
+    openFolder: async ({ where }) => {
+      const base = path.resolve(downloadsDir(), 'Claudex');
+      const d = path.resolve(String(where || ''));
+      if (d !== base && !d.startsWith(base + path.sep)) throw new Error('folder di luar Download\\Claudex');
+      if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error('folder tidak ada');
+      const err = await shell.openPath(d);
+      if (err) throw new Error(err);
     },
     openExported: async ({ uri, mode }) => {
       if (!uri) throw new Error('uri kosong');
