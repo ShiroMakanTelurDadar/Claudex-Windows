@@ -942,6 +942,7 @@
     if (!isRun && j.status === 'waiting_manual') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: '📥 Ambil hasil', onclick: () => collectManual(j.name) }));
     btns.push(
       el('button', { type: 'button', class: 'btn-g rb', text: '📄 Log', onclick: () => showLog(j.name) }),
+      el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin', 'aria-label': 'Salin log', onclick: () => copyLogText(j.name) }),
       ...(j.status === 'done' ? [el('button', { type: 'button', class: 'btn sm rb', text: '⬇ Hasil akhir', onclick: () => exportProject(j.name) })] : []),
       el('button', { type: 'button', class: 'btn-g rb', text: '🗑', 'aria-label': 'Hapus proyek', onclick: () => deleteProject(j.name) }),
     );
@@ -968,9 +969,11 @@
     return m;
   }
 
-  async function showLog(name) {
+  // Teks log lengkap satu proyek (dipakai tampilan Log dan tombol Salin log, semua jenis estafet)
+  async function buildLogText(name) {
     const t = (await fs.read(jp(name, 'State/log.jsonl'))) || '';
-    const tl = RC.timeLines(await loadJob(name), Date.now());
+    const job = await loadJob(name);
+    const tl = RC.timeLines(job, Date.now());
     const rows = t.split('\n').filter(Boolean).slice(-400).reverse().map((l) => {
       try {
         const o = JSON.parse(l);
@@ -981,10 +984,26 @@
         return `${hm} ${ev} ${Object.keys(rest).length ? JSON.stringify(rest) : ''}`;
       } catch (_) { return l; }
     });
+    return (tl.length ? tl.join('\n') + '\n\n' : '') + (rows.join('\n') || 'Belum ada catatan.');
+  }
+
+  async function copyLogText(name) {
+    try {
+      const txt = await buildLogText(name);
+      await copyText(txt);
+      toast('Log disalin. Tinggal tempel.');
+    } catch (_) { toast('Gagal menyalin log.'); }
+  }
+
+  async function showLog(name) {
+    const text = await buildLogText(name);
     const m = modal(
       el('b', { text: `Log: ${name}` }),
-      el('pre', { class: 'rlog', text: (tl.length ? tl.join('\n') + '\n\n' : '') + (rows.join('\n') || 'Belum ada catatan.') }),
-      el('button', { type: 'button', class: 'btn sm', text: 'Tutup', onclick: () => m.remove() }),
+      el('pre', { class: 'rlog', text }),
+      el('div', { class: 'rbtns' },
+        el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin log', onclick: () => copyLogText(name) }),
+        el('button', { type: 'button', class: 'btn sm rb', text: 'Tutup', onclick: () => m.remove() }),
+      ),
     );
   }
 
@@ -1213,7 +1232,7 @@
   window.Relay = {
     runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, collectManual, transferForm, settingsForm, testTransfer,
     // dipakai halaman estafet (chat.js)
-    ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, exportProject, cleanStages, deleteProject, cancelRun, armWake,
+    ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, copyLogText, exportProject, cleanStages, deleteProject, cancelRun, armWake,
     isRunning: (n) => !!(running && (!n || running.name === n)),
     getJobs: () => jobs,
     statusText,
