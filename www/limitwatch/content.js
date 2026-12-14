@@ -171,12 +171,18 @@
     }
   }
 
+  // Batas tunggu lampiran: 20 menit untuk SEMUA lampiran terpasang dan selesai diunggah (unggahan besar / jaringan lambat).
+  const ATTACH_WAIT_MS = 20 * 60 * 1000;   // batas satu tunggu lampiran (tombol kirim, kartu, progres unggah)
+  const ATTACH_TOTAL_MS = 30 * 60 * 1000;  // batas SEMUA pemasangan lampiran (semua gelombang). Hanya batas gagal: begitu siap langsung lanjut.
   async function waitFor(fn, ms, step = 200) {
     const end = Date.now() + ms;
+    let lastPing = 0;
     for (;;) {
       const v = fn();
       if (v) return v;
       if (Date.now() > end) return null;
+      // Tunggu panjang: kabari aplikasi tiap 30 detik, supaya tidak dianggap diam (why:silent setelah 4 menit tanpa kabar)
+      if (ms > 60000 && Date.now() - lastPing > 30000) { lastPing = Date.now(); send({ type: 'ping' }); }
       await sleep(step);
     }
   }
@@ -266,7 +272,7 @@
       const t0 = Date.now();
       // Dengan lampiran, tombol yang ada tapi nonaktif ditunggu sampai 60 detik. Kalau tombol kirim tidak ada sama sekali (tampilan berubah), jangan menunggu lama.
       // Dengan lampiran, tombol kirim bisa hilang / nonaktif beberapa detik selama lampiran diproses: jangan menganggap "tidak ada" sebelum 45 detik
-      let b = await waitFor(() => sendBtn() || (!sendBtnAny() && Date.now() - t0 > (hasAttach ? 45000 : 6000) ? 'none' : null), attempt === 0 ? (hasAttach ? 60000 : 4000) : (hasAttach ? 45000 : 10000), 200);
+      let b = await waitFor(() => sendBtn() || (!sendBtnAny() && Date.now() - t0 > (hasAttach ? ATTACH_WAIT_MS : 6000) ? 'none' : null), attempt === 0 ? (hasAttach ? ATTACH_WAIT_MS : 4000) : (hasAttach ? ATTACH_WAIT_MS : 10000), 200);
       if (b === 'none') b = null;
       phase('kirim:klik' + (attempt ? '#' + (attempt + 1) : ''));
       if (b) click(b); else pressEnter();
@@ -637,7 +643,9 @@
     if (typeof files === 'string') return files;
     // Halaman chat harus sudah siap (kolom chat ada) sebelum mencari input file; kalau terlalu cepat, input belum dibuat
     phase('unggah:tunggu-halaman');
-    if (!(await waitFor(composer, 40000, 300))) { attachDiag = 'composer-tidak-ada'; return 'no-file-input'; }
+    const attachEnd = Date.now() + ATTACH_TOTAL_MS;
+    const attLeft = (cap) => Math.max(5000, Math.min(cap, attachEnd - Date.now()));   // sisa jatah total; waitFor tetap kembali begitu kondisi terpenuhi
+    if (!(await waitFor(composer, attLeft(5 * 60 * 1000), 300))) { attachDiag = 'composer-tidak-ada'; return 'no-file-input'; }
     if (performance.now() < 8000) await sleep(800);   // halaman baru dimuat: beri jeda; chat yang sudah terbuka tidak perlu
     // Antrean lampiran: audio (mp3/wav) paling akhir, lalu 2 file per gelombang. Tiap gelombang ditunggu sampai kartunya tampil dan
     // selesai diunggah sebelum gelombang berikutnya, supaya halaman tidak menerima 6 unggahan sekaligus.
@@ -691,13 +699,14 @@
         if (ab && !seen()) { try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (_) {} }   // tutup menu lampiran kalau terbuka
       }
       if (viaInput()) used = 'input'; else { dropOnto(); used = 'drop'; }
-      shown = !!(await waitFor(seen, 15000, 300));
-      if (!shown && used === 'input') { dropOnto(); shown = !!(await waitFor(seen, 10000, 300)); }
+      // Tunggu LAMA sampai kartu tampil: unggahan lambat bukan gagal. Jangan menjatuhkan file lagi selama menunggu (menggandakan lampiran).
+      shown = !!(await waitFor(seen, attLeft(ATTACH_WAIT_MS), 500));
+      if (!shown && used === 'input') { dropOnto(); shown = !!(await waitFor(seen, attLeft(120000), 500)); }
       attachDiag = `putaran=${round + 1} cara=${used} input=${document.querySelectorAll('input[type="file"]').length} tombol=${attachBtn() ? 1 : 0}`;
     }
     if (!shown) return fileInput() ? 'upload-not-shown' : 'no-file-input';
     phase('unggah:gelombang-' + (Math.floor(bi / WAVE) + 1));
-    await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), 60000, 500);   // gelombang ini selesai diunggah dulu
+    await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), attLeft(ATTACH_WAIT_MS), 500);   // gelombang ini selesai diunggah dulu
     await sleep(hasImg ? 700 : 400);
       return '';
       })();
@@ -706,7 +715,7 @@
     const hasImg = hasImgAll;
     // Kartu lampiran tampil: beri waktu selesai mengunggah
     phase('unggah:tunggu-kartu');
-    await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), 60000, 500);
+    await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), attLeft(ATTACH_WAIT_MS), 500);
     await sleep(hasImg ? 700 : 300);   // gambar tampil sebagai thumbnail tanpa teks nama; tombol kirim yang menunggu lampiran selesai diurus typeAndSend
     return '';
   }
