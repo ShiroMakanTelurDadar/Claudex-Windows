@@ -168,6 +168,10 @@
     // Permintaan rencana: zip dari pemilik proyek ikut dilampirkan supaya rencana dibuat berdasarkan isinya
     if (cur.kind === 'plan') return (await inZips(job.name, job.type)).map((f) => jp(job.name, 'In/' + f.path));
     if (cur.kind !== 'step') return [];
+    if (ckptOf(job, cur.step)) {
+      const extra = cur.index > 0 ? (cur.step.assetPaths || []) : (await inZips(job.name, job.type)).map((f) => 'In/' + f.path);
+      return [jp(job.name, 'Out/' + CKPT)].concat(extra.map((p) => jp(job.name, p)));
+    }
     if (cur.index > 0) {
       const prev = [jp(job.name, 'Out/' + job.plan.steps[cur.index - 1].zip)];
       // Tahap aset (form Claudex vid): file aset dari pemilik proyek ikut dilampirkan bersama zip hasil akhir
@@ -184,6 +188,37 @@
   // Batas Claudex gratis (null = tanpa batas: Claudex S, jenis lain, atau proyek lama)
   const limitsOf = (job) => RC.limitsFor(job && job.type);
   const maxStagesFor = (job) => { const L = limitsOf(job); return L ? Math.min(maxStages(), L.maxSteps) : maxStages(); };
+  // Claudex vid (kecuali revisi) memakai mode checkpoint
+  const isShiroStep = (job, step) => !!(job && job.type === 'shiro' && job.shiroV2 && step && !step.revision);
+  const ckptOf = (job, step) => (isShiroStep(job, step) && job.ckpt && job.ckpt.step === step.id ? job.ckpt : null);
+  const CKPT = 'checkpoint.zip';
+
+  // Ambil keluaran skill dari satu chat. final = zip tahap tuntas; progressed = ada tahap skill baru yang tersimpan.
+  async function takeShiro(job, step, res) {
+    const dl = (Array.isArray(res.downloads) ? res.downloads : []).filter((d) => d && d.size > 20);
+    const base = step.zip.replace(/\.zip$/i, '').toLowerCase();
+    const out = RC.pickOutputs(dl);
+    const fin = dl.filter((d) => d.zip && String(d.name).toLowerCase().startsWith(base)).pop();
+    const prev = ckptOf(job, step);
+    let progressed = false;
+    if (out.checkpoint) {
+      const ho = out.lanjut ? RC.parseHandoff(await fs.read(out.lanjut.path)) : null;
+      const done = ho && ho.ok ? ho.done : -1;
+      const before = prev ? prev.done : (job.skillDone || 0);
+      if (done < 0 || done >= before) {   // jangan pernah mundur ke checkpoint yang lebih lama
+        progressed = done < 0 ? !prev || prev.size !== out.checkpoint.size : done > before;
+        await g().projMove({ from: out.checkpoint.path, to: jp(job.name, 'Out/' + CKPT) });
+        job.ckpt = { step: step.id, done: done < 0 ? before : done, size: out.checkpoint.size };
+        if (done >= 0) job.skillDone = done;
+        await logEv(job.name, 'checkpoint', { done, size: out.checkpoint.size });
+      }
+    }
+    if (fin) await g().projMove({ from: fin.path, to: jp(job.name, 'Out/' + step.zip) });
+    for (const d of dl) if (d !== fin) await fs.del(d.path).catch(() => {});
+    if (fin) job.lastZipSize = fin.size || 0;
+    return { final: !!fin, progressed };
+  }
+
   async function promptFor(job, cur) {
     if (cur.kind === 'plan') {
       let brief = await fs.read(jp(job.name, 'In/brief.md')) || '';
@@ -200,13 +235,13 @@
       plan: job.plan, step, index, inFiles, type: job.type, saver: !limitsOf(job),
       // percobaan ke-2 dan ke-3 sebuah tahap: sertakan petunjuk cari penyebab (tahap yang belum pernah gagal: kosong)
       hint: [hintFor(job), RC.retryHint((job.tries && job.tries[step.id]) || 0, MAX_TRIES, job.tryWhy && job.tryWhy[step.id])].filter(Boolean).join('\n'),
-      prevZip: index > 0 ? job.plan.steps[index - 1].zip : '', progress, brief,
+      prevZip: ckptOf(job, step) ? CKPT : index > 0 ? job.plan.steps[index - 1].zip : '', progress, brief,
     });
   }
   // Spesifikasi untuk native: prompt tahap-tahap berikutnya (bagian PROGRES diisi native dari hasil tahap sebelumnya) dan syarat perangkat
   const PROGRESS_PLACE = '@@PROGRESS@@';
   async function chainSpecFor(job, cur, a) {
-    if (cur.kind !== 'step' || !job.plan) return null;
+    if (cur.kind !== 'step' || !job.plan || job.type === 'shiro') return null;
     if (typeof settings !== 'undefined' && settings.relayNative === false) return null;
     if (!g().deviceState) return null;   // APK lama
     const inFiles = await readInFiles(job.name, job.type);
@@ -304,6 +339,23 @@
     job.stageFails = job.stageFails || {};
     const skip = new Set();
     const fails = new Map();
+    if (job.status === 'failed') { job.idle = 0; job.sessions = 0; }
+    if (job.type === 'shiro' && !job.shiroV2) {
+      let plan = null;
+      if (!job.plan) {
+        plan = RC.shiroPlan(isWin());
+        if (isWin()) { job.assetGate = true; job.gateDone = false; }
+      } else plan = RC.shiroUpgrade(job.plan, job.steps || {});
+      if (plan) {
+        const old = job.steps || {};
+        job.steps = {};
+        for (const s of plan.steps) job.steps[s.id] = old[s.id] && old[s.id].status === 'done' ? old[s.id] : { status: 'pending', got: [] };
+        job.plan = plan; job.shiroV2 = true; job.split = null; job.tries = {}; job.stageFails = {};
+        await fs.write(jp(name, 'State/plan.json'), JSON.stringify(plan, null, 1));
+        await writeProgress(job);
+        await logEv(name, 'plan', { steps: plan.steps.length });
+      }
+    }
     job.status = 'running'; job.error = ''; job.waitUntil = 0;
     await saveJob(job);
     await logEv(name, 'start', { pool: job.pool.length });
@@ -377,7 +429,7 @@
       try {
         res = await G.bait({
           accountId: a.id, url: CLAUDE_URL, mode: 'work', command: prompt, uploads,
-          expect: cur.kind === 'step' ? cur.step.zip : '', timeoutMs: cur.kind === 'step' ? STEP_TIMEOUT : PLAN_TIMEOUT,
+          expect: cur.kind === 'step' ? (isShiroStep(job, cur.step) ? 'shiro' : cur.step.zip) : '', timeoutMs: cur.kind === 'step' ? STEP_TIMEOUT : PLAN_TIMEOUT,
           ...(chain ? { chain } : {}),
         });
       } catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
@@ -589,7 +641,40 @@
     // ---- Tahap: berhasil kalau zip hasil sudah diunduh ----
     const st = job.steps[cur.step.id] = job.steps[cur.step.id] || { status: 'pending', got: [] };
     let got = false;
-    try { got = await takeZip(job, cur.step, res); } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
+    if (isShiroStep(job, cur.step)) {
+      let r = { final: false, progressed: false };
+      try {
+        // Sesi terputus (timeout / macet) sebelum sempat mengunduh: ambil dari chat yang sama
+        let src = res;
+        if (!(res.downloads || []).length && res.sent && CHAT_RE.test(res.url || '')) {
+          src = await g().bait({ accountId: a.id, url: res.url, mode: 'collect', expect: 'shiro', timeoutMs: 120000 });
+        }
+        r = await takeShiro(job, cur.step, src);
+      } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
+      got = r.final;
+      if (!got) {
+        if (!res.sent) return 'next';
+        job.sessions = (job.sessions || 0) + 1;
+        if (job.sessions >= RC.SHIRO_MAX_SESSIONS) return fail(job, `Sudah ${job.sessions} chat tanpa tahap ini tuntas. Periksa State/raw.`);
+        job.tries = job.tries || {};
+        if (r.progressed) {
+          job.idle = 0; job.tries[tag] = 0; countDone(job, a);
+          return 'next';
+        }
+        job.idle = (job.idle || 0) + 1;
+        if (state !== 'limit') {
+          job.tries[tag] = (job.tries[tag] || 0) + 1;
+          job.tryWhy = job.tryWhy || {};
+          job.tryWhy[tag] = String(res.cards || '').slice(0, 120) || state;
+        }
+        await logEv(name, 'no-zip', { tag, try: job.idle });
+        if (job.idle >= RC.SHIRO_IDLE_MAX) return fail(job, `${job.idle} chat berturut-turut tidak menyimpan tahap baru (${state}). ${String(res.cards || '').slice(0, 160)}`);
+        return 'next';
+      }
+      job.idle = 0; job.sessions = 0; job.ckpt = null;
+      await fs.del(jp(name, 'Out/' + CKPT)).catch(() => {});
+    }
+    try { if (!got) got = await takeZip(job, cur.step, res); } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
     // Balasan selesai tapi zip belum terunduh: coba ambil lagi dari chat yang sama (tanpa kirim ulang prompt, jatah akun tidak terbuang)
     if (!got && (state === 'done' || state === 'paused') && !res.nativeCollect && CHAT_RE.test(res.url || '')) {
       try {
@@ -676,11 +761,16 @@
     const acc = accounts.find((x) => x.id === (job.manual && job.manual.accountId)) || accounts[0];
     checking = true;
     let res;
-    try { res = await g().bait({ accountId: acc.id, url, mode: 'collect', expect: cur.step.zip, timeoutMs: 120000 }); }
+    try { res = await g().bait({ accountId: acc.id, url, mode: 'collect', expect: isShiroStep(job, cur.step) ? 'shiro' : cur.step.zip, timeoutMs: 120000 }); }
     catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
     finally { checking = false; }
     let ok = false;
-    try { ok = await takeZip(job, cur.step, res); } catch (_) {}
+    try {
+      if (isShiroStep(job, cur.step)) {
+        ok = (await takeShiro(job, cur.step, res)).final;
+        if (ok) job.ckpt = null; else await saveJob(job);
+      } else ok = await takeZip(job, cur.step, res);
+    } catch (_) {}
     if (ok) {
       job.steps[cur.step.id] = { status: 'done', got: [], doneAt: Date.now(), accountId: acc.id, ms: (job.steps[cur.step.id] || {}).ms || 0 };
       job.status = 'queued'; job.error = ''; job.manual = null; job.stageFails = {};
@@ -706,6 +796,7 @@
     if (running) { notice('Proyek sedang berjalan', 'Tahap hanya bisa dipecah saat proyek berhenti. Ketuk ■ dulu, lalu ketuk ✂ Pecah tahap lagi.'); return; }
     const job = await loadJob(name);
     if (!job) { notice('Proyek tidak ditemukan', 'File job.json proyek ini tidak terbaca.'); return; }
+    if (job.type === 'shiro') { notice('Tidak perlu dipecah', 'Claudex vid sekarang menyimpan checkpoint tiap tahap skill. Ketuk ▶ untuk melanjutkan.'); return; }
     if (!job.plan) { notice('Belum ada rencana', 'Tahap baru bisa dipecah setelah rencana dibuat. Ketuk ▶ untuk membuat rencana lebih dulu.'); return; }
     if (job.status !== 'failed') { notice('Tidak ada tahap gagal', `Status proyek sekarang: ${statusText(job)}. Pecah tahap hanya dipakai setelah proyek berhenti dengan status Gagal.`); return; }
     if (!job.split) {
@@ -1039,7 +1130,7 @@
     const btns = [];
     if (isRun) btns.push(el('button', { type: 'button', class: 'btn-g rb', text: '■ Batal', onclick: () => cancelRun() }));
     else if (j.status !== 'done') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: j.plan || j.status !== 'queued' ? '▶ Lanjut' : '▶ Mulai', onclick: () => runJob(j.name) }));
-    if (!isRun && j.plan && j.status === 'failed') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: '✂ Pecah tahap', onclick: () => splitStage(j.name) }));
+    if (!isRun && j.plan && j.type !== 'shiro' && j.status === 'failed') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: '✂ Pecah tahap', onclick: () => splitStage(j.name) }));
     if (!isRun && j.status === 'waiting_manual') btns.push(el('button', { type: 'button', class: 'btn sm rb', text: '📥 Ambil hasil', onclick: () => collectManual(j.name) }));
     btns.push(
       el('button', { type: 'button', class: 'btn-g rb', text: '📄 Log', onclick: () => showLog(j.name) }),
