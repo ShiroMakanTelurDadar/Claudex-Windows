@@ -145,6 +145,31 @@
     await fs.write('_chats/registry.json', JSON.stringify(reg));
   }
 
+  // Hapus SEMUA chat milik proyek ini (tanpa sisa KEEP_CHATS) di setiap akun yang pernah dipakai. Tiap chat dicoba 3 kali.
+  async function purgeProjectChats(run, project) {
+    const G = g();
+    const reg = await loadReg();
+    let del = 0, left = 0;
+    for (const a of accounts) {
+      const mine = (reg[a.id] || []).filter((x) => x.project === project);
+      if (!mine.length) continue;
+      const gone = new Set();
+      for (const c of mine) {
+        let ok = false;
+        for (let t = 0; t < 3 && !ok && !run.cancel; t++) {
+          let dr; try { dr = await G.bait({ accountId: a.id, url: c.url, mode: 'delete', timeoutMs: 60000 }); } catch (_) { dr = { state: 'fail' }; }
+          if (dr.error === 'cancel' || dr.error === 'busy') break;
+          ok = dr.state === 'deleted';
+        }
+        if (ok) { gone.add(c.url); del++; } else left++;
+      }
+      reg[a.id] = (reg[a.id] || []).filter((x) => !(x.project === project && gone.has(x.url)));
+      await fs.write('_chats/registry.json', JSON.stringify(reg));
+    }
+    await logEv(project, 'chat-purge', { del, left });
+    return { del, left };
+  }
+
   // ---------- Prompt ----------
   // File lampiran proyek (In/, selain brief.md). Hanya teks yang ditempel ke prompt; zip/biner dilampirkan sebagai file di tahap 1 (lihat attachmentsFor).
   const BIN_RE = /\.(zip|glb|gltf|pmx|vrm|fbx|png|jpe?g|gif|webp|mp4|mp3|wav|ttf|otf|woff2?)$/i;
@@ -214,7 +239,14 @@
       }
     }
     if (fin) await g().projMove({ from: fin.path, to: jp(job.name, 'Out/' + step.zip) });
-    for (const d of dl) if (d !== fin) await fs.del(d.path).catch(() => {});
+    // File hasil terpisah (fishaudio_*, naskah_*, KEBUTUHAN_ASET_*): disimpan satu per satu di Out/extra/, tidak digabung ke zip
+    const keep = new Set();
+    for (const d of out.extras.concat(out.aset ? [out.aset] : [])) {
+      const nm = String(d.name).split('/').pop().replace(/[^A-Za-z0-9._-]/g, '_');
+      try { await g().projMove({ from: d.path, to: jp(job.name, 'Out/extra/' + nm) }); keep.add(d); job.extras = Array.from(new Set((job.extras || []).concat(nm))); }
+      catch (e) { await logEv(job.name, 'extra-err', { nm, msg: String((e && e.message) || e).slice(0, 100) }); }
+    }
+    for (const d of dl) if (d !== fin && !keep.has(d)) await fs.del(d.path).catch(() => {});
     if (fin) job.lastZipSize = fin.size || 0;
     return { final: !!fin, progressed };
   }
@@ -375,11 +407,10 @@
         { const v = RC.timerView(job, Date.now()); await logEv(name, 'done', v ? { total: v.total, work: v.work, wait: v.wait } : {}); }
         if (!job.doneNotified) await notifyNow(`Proyek "${name}" selesai`, 'Semua tahap sudah dikerjakan. Zip terakhir = hasil akhir.', name);
         // Hapus chat lama sekali di akhir (waktunya tidak masuk total proyek)
-        for (const id of job.pool || []) {
-          const pa = accounts.find((x) => x.id === id);
-          if (!pa || run.cancel) continue;
-          try { await trimChats(run, pa, '', name); } catch (_) { /* abaikan */ }
-        }
+        try {
+          const pr = await purgeProjectChats(run, name);
+          if (pr.del || pr.left) toast(`Chat proyek dihapus: ${pr.del}${pr.left ? `, gagal dihapus: ${pr.left} (hapus manual di claude.ai)` : ''}.`, 7000);
+        } catch (_) { /* abaikan */ }
         return;
       }
       const cond = await deviceOk();
@@ -429,7 +460,7 @@
       try {
         res = await G.bait({
           accountId: a.id, url: CLAUDE_URL, mode: 'work', command: prompt, uploads,
-          expect: cur.kind === 'step' ? (isShiroStep(job, cur.step) ? 'shiro' : cur.step.zip) : '', timeoutMs: cur.kind === 'step' ? STEP_TIMEOUT : PLAN_TIMEOUT,
+          expect: cur.kind === 'step' ? (isShiroStep(job, cur.step) ? 'shiro' : cur.step.zip) : '', timeoutMs: cur.kind === 'step' ? (isShiroStep(job, cur.step) ? RC.SHIRO_SESSION_MS : STEP_TIMEOUT) : PLAN_TIMEOUT,
           ...(chain ? { chain } : {}),
         });
       } catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
@@ -978,8 +1009,13 @@
     if (!last) { toast('Hasil akhir belum ada. Tombol unduh aktif setelah proyek selesai.'); return; }
     try {
       const res = await g().projExport({ path: jp(name, 'Out/' + last), name: `${name}__${last.replace(/\//g, '__')}`, folder: name });
+      let ne = 0;
+      for (const nm of (j.extras || [])) {
+        try { await g().projExport({ path: jp(name, 'Out/extra/' + nm), name: `${name}__${nm}`, folder: name }); ne++; } catch (_) { /* file ini hilang: lanjut */ }
+      }
       let n = 0;
       try { n = await cleanStages(name); } catch (_) {}
+      if (ne) toast(`${ne} file hasil terpisah ikut tersimpan (naskah, narasi Fish Audio, kebutuhan aset).`, 6000);
       toast('Hasil akhir tersimpan di ' + ((res && res.where) || 'folder Download') + (n ? `. ${n} zip tahap dihapus dari aplikasi.` : ''), 7000);
     } catch (e) { toast('Gagal menyimpan hasil akhir: ' + ((e && e.message) || e), 8000); }
   }
