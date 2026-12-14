@@ -61,10 +61,12 @@
 
   // ---------- Elemen halaman ----------
   function composer() {
-    const sel = 'div.ProseMirror[contenteditable="true"], div[contenteditable="true"][role="textbox"], div[contenteditable="true"], textarea';
-    for (const e of document.querySelectorAll(sel)) {
-      if (!vis(e) || e.closest('[role="dialog"]')) continue;
-      return e;
+    // Urutan prioritas: ProseMirror, textbox, contenteditable lain, textarea. Dalam satu tingkat, yang di dalam form/fieldset dipilih dulu
+    // (setelah lampiran dipasang, ada elemen editable lain di halaman yang bukan kolom chat).
+    const sels = ['div.ProseMirror[contenteditable="true"]', 'div[contenteditable="true"][role="textbox"]', 'div[contenteditable="true"]', 'textarea'];
+    for (const sel of sels) {
+      const c = [...document.querySelectorAll(sel)].filter((e) => vis(e) && !e.closest('[role="dialog"]'));
+      if (c.length) return c.find((e) => e.closest('form, fieldset')) || c[0];
     }
     return null;
   }
@@ -188,12 +190,37 @@
     if (!c) return 'no-composer';
     phase('kirim:ketik');
     c.focus();
+    // Bandingkan tanpa beda spasi/newline: innerText ProseMirror menggandakan baris (<p>), jadi "a\nb" menjadi "a\n\nb".
+    // Teks panjang dengan lampiran butuh waktu diproses editor: tunggu sampai 12 detik, bukan 0,2 detik.
+    const norm = (t) => String(t || '').replace(/\s+/g, '');
+    const probe = norm(text).slice(0, 20);
+    const probeEnd = norm(text).slice(-20);
+    const inserted = () => { const v = norm(composerText(composer())); return v.includes(probe) && v.includes(probeEnd); };
+    const pasteText = (el, value) => {   // cara cadangan: tempel lewat event paste (jalur yang dipakai ProseMirror untuk teks besar)
+      el.focus();
+      try { const sel = window.getSelection(); const r = document.createRange(); r.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(r); } catch (_) {}   // ganti isi lama, jangan menambah
+      const dt = new DataTransfer();
+      dt.setData('text/plain', value);
+      let ev;
+      try { ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }); } catch (_) { ev = new Event('paste', { bubbles: true, cancelable: true }); }
+      try { if (!ev.clipboardData) Object.defineProperty(ev, 'clipboardData', { value: dt }); } catch (_) {}
+      el.dispatchEvent(ev);
+    };
     setValue(c, text);
-    await sleep(200);
-    if (!composerText(composer()).includes(text.trim().slice(0, 20))) {
-      setValue(c, text);   // coba sekali lagi
-      await sleep(400);
-      if (!composerText(composer()).includes(text.trim().slice(0, 20))) return 'text-not-inserted';
+    let ok = !!(await waitFor(inserted, hasAttach ? 12000 : 3000, 200));
+    if (!ok) {   // coba lagi: bersihkan lalu isi ulang di kolom yang sekarang aktif
+      const c2 = composer() || c;
+      setValue(c2, text);
+      ok = !!(await waitFor(inserted, hasAttach ? 12000 : 3000, 200));
+    }
+    if (!ok) {   // terakhir: tempel
+      const c3 = composer() || c;
+      pasteText(c3, text);
+      ok = !!(await waitFor(inserted, 8000, 200));
+    }
+    if (!ok) {
+      lastSendDiag = `isi=${norm(composerText(composer())).length}/${norm(text).length} editable=${document.querySelectorAll('[contenteditable="true"]').length}`;
+      return 'text-not-inserted';
     }
     const pressEnter = () => {
       const t = composer() || c;
