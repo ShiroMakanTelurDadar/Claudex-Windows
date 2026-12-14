@@ -965,7 +965,7 @@
   // Selector dibuat longgar (teks tombol), dan kalau gagal, daftar tombol yang terlihat ikut dilaporkan supaya mudah disesuaikan.
   const SKILL_ERR_RE = /already exists|sudah ada|duplicate|invalid|not a valid|failed to|couldn.t|could not|too large|terlalu besar|something went wrong|gagal|unsupported|not allowed|upgrade/i;
   const SKILL_OK_RE = /uploaded|added|installed|created|berhasil|ditambahkan|terpasang/i;
-  async function installSkill0(help, update) {
+  async function installSkill0(help, update, inplace) {
     const name = String(help.expect || 'shirovideo').toLowerCase();
     const force = help.baitCmd === 'force';
     const pageText = () => ((document.body && document.body.innerText) || '').toLowerCase();
@@ -984,8 +984,8 @@
     // dan nama file yang dipilih ikut tampil di halaman (jangan dianggap tanda sukses).
     const isUploadPath = () => /\/plugins\/new\/upload/i.test(location.pathname);
     const onUploadPage = isUploadPath();
-    const already = update || onUploadPage ? false : hasName();   // update: versi lama baru saja dihapus, anggap belum ada
-    if (already && !force) return { outcome: 'skill-has', text: 'sudah terpasang' };
+    const already = inplace ? true : (update || onUploadPage ? false : hasName());   // inplace (v2.10): skill sudah ada dan kita mengunggah versi baru; tidak ada penghapusan
+    if (already && !force && !inplace) return { outcome: 'skill-has', text: 'sudah terpasang' };
 
     const files = await readUploadFiles(help.uploads || []);
     if (typeof files === 'string') return { outcome: 'fail', text: 'why:skill-' + files + ' ' + where() };
@@ -1037,8 +1037,9 @@
       }
     }
     let input = dropped ? null : document.querySelector('input[type="file"]');
+    if (inplace && !input && !dropped) input = await waitFor(() => document.querySelector('input[type="file"]'), 4000, 250);
     if (!input && onUploadPage && !dropped) input = await waitFor(() => document.querySelector('input[type="file"]'), 4000, 250);
-    for (let i = 0; i < 4 && !input && !dropped; i++) {
+    for (let i = 0; i < 4 && !input && !dropped && !inplace; i++) {
       if (!uploadItem()) {
         const ab = addBtn();
         if (ab) { try { ab.click(); } catch (_) {} await sleep(900); }
@@ -1054,7 +1055,7 @@
       input = await waitFor(() => document.querySelector('input[type="file"]'), 3000, 250);
     }
     if (!input && !dropped) {
-      if (!uploadItem() && !addBtn() && !onUploadPage) return { outcome: 'fail', text: 'why:skill-no-upload ' + where(), cards: diag() };
+      if (!inplace && !uploadItem() && !addBtn() && !onUploadPage) return { outcome: 'fail', text: 'why:skill-no-upload ' + where(), cards: diag() };
       // Cadangan: jatuhkan file ke halaman
       try { await dropOn(zone()); dropped = true; } catch (_) {}
       if (!dropped) return { outcome: 'fail', text: 'why:skill-no-upload ' + where(), cards: diag() };
@@ -1171,16 +1172,81 @@
     return { note: removed ? `versi lama dihapus (${removed})` : 'versi lama tidak ditemukan' };
   }
 
+  // ---------- Update skill di tempat (v2.10): ketuk "Upload new version", tanpa menghapus versi lama ----------
+  // Dibuka di claude.ai/plugins. Cari baris skill (judul persis sama dengan nama skill). Tombol "Upload new version" dicari berurutan:
+  // (1) langsung di halaman, (2) di menu titik tiga baris itu, (3) setelah baris dibuka (halaman detail), langsung atau lewat titik tiga di sana.
+  // Skill tidak ada di daftar: { absent: true } (pemanggil memasang biasa). Tombol tidak ketemu: gagal dengan daftar tombol yang terlihat.
+  const NEWVER_RE = /(upload|unggah)\s+(a\s+)?(new|newer|baru)\s+(version|versi)|(upload|unggah)\s+(version|versi)\s+(baru)|new version|versi baru/i;
+  async function openNewVersion(help) {
+    const want = normName(help.expect || 'shirovideo');
+    const lbl = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
+    const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
+    const ownText = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+    const titles = () => [...document.querySelectorAll('a, h1, h2, h3, h4, h5, p, span, div')]
+      .filter((e) => vis(e) && !e.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') && normName(ownText(e)) === want);
+    const pageLen = () => ((document.body && document.body.innerText) || '').length;
+    const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
+    const diag = () => 'tombol: ' + clickables().map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
+    const newVerItem = () => [...document.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div, span')]
+      .filter((e) => vis(e) && NEWVER_RE.test(txt(e)) && txt(e).length < 60 && ![...e.children].some((c) => NEWVER_RE.test(txt(c))))[0];
+    const clickIt = (e) => { try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
+    const moreBtnNear = (t) => {
+      for (let n = t.parentElement, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
+        const bs = [...n.querySelectorAll('button, [role="button"]')].filter((b) => vis(b) && !b.contains(t) && !t.contains(b));
+        let c = bs.filter((b) => { const l = lbl(b); return !l || MORE_RE.test(l) || (b.querySelector('svg') && l.length < 3); });
+        if (c.length > 1) c = c.filter((b) => MORE_RE.test(lbl(b)) && lbl(b));
+        if (c.length === 1) return c[0];
+        if (bs.length > 1 && !c.length) break;
+      }
+      return null;
+    };
+    // buka menu titik tiga di dekat elemen t, cari item versi baru
+    const viaMenu = async (t) => {
+      const mb = moreBtnNear(t);
+      if (!mb) return false;
+      try { mb.click(); } catch (_) { return false; }
+      await sleep(900);
+      if (!(await waitFor(newVerItem, 3500, 250))) { try { document.body.click(); } catch (_) {} return false; }
+      return clickIt(newVerItem());
+    };
+
+    phase('skill:versi-baru');
+    await waitFor(() => pageLen() > 300 || isLoggedOut(), 60000, 400);
+    if (isLoggedOut()) return { stop: { outcome: 'loggedout', text: '' } };
+    if (isChallenge()) return { stop: { outcome: 'fail', text: 'why:challenge ' + where() } };
+    await sleep(3000);   // daftar plugin dimuat belakangan
+    if (!titles().length) {   // daftar awal hanya memuat sebagian: buka "Show all", lalu tab Skills
+      const sa = clickables().find((x) => /^(show all|lihat semua)\b/i.test(lbl(x)));
+      if (sa) { try { sa.click(); } catch (_) {} await sleep(2500); }
+      if (!titles().length) {
+        const tab = clickables().find((x) => /^skills?$/i.test(lbl(x)));
+        if (tab) { try { tab.click(); } catch (_) {} await sleep(2000); }
+      }
+    }
+    const ts = titles();
+    if (!ts.length) return { absent: true };
+    const t = ts[0];
+    // (1) langsung, (2) menu titik tiga baris
+    if (newVerItem() && clickIt(newVerItem())) return { ok: true, how: 'tombol' };
+    if (await viaMenu(t)) return { ok: true, how: 'menu' };
+    // (3) buka baris (halaman detail)
+    try { (t.closest('a') || t).click(); } catch (_) {}
+    await sleep(2500);
+    if (await waitFor(newVerItem, 5000, 250) && clickIt(newVerItem())) return { ok: true, how: 'detail' };
+    const t2 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0];
+    if (t2 && await viaMenu(t2)) return { ok: true, how: 'detail-menu' };
+    return { stop: { outcome: 'fail', text: 'why:skill-newversion-button ' + where(), cards: diag() } };
+  }
+
   async function installSkill(help) {
     const update = help.baitCmd === 'update';
-    let note = '';
-    if (update) {
-      const d = await deleteOldSkill(help);
-      if (d.stop) return d.stop;
-      note = d.note;
-    }
-    const r = await installSkill0(help, update);
-    if (note && r.outcome === 'skill-ok') r.text = (note + '; ' + (r.text || '')).slice(0, 140);
+    if (!update) return installSkill0(help, false, false);
+    const o = await openNewVersion(help);
+    if (o.stop) return o.stop;
+    if (o.absent) return { outcome: 'fail', text: 'why:skill-absent ' + where() };   // belum ada di akun ini: aplikasi memasang lewat halaman unggah
+    await sleep(1200);   // dialog unggah versi baru terbuka
+    const r = await installSkill0(help, true, true);
+    if (r.outcome === 'skill-ok') r.text = ('versi baru diunggah (' + o.how + '); ' + (r.text || '')).slice(0, 140);
     return r;
   }
 
