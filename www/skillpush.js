@@ -18,21 +18,18 @@
   const readLog = () => { try { return JSON.parse(localStorage.getItem(LOG_KEY) || '{}') || {}; } catch (_) { return {}; } };
   const writeLog = (o) => { try { localStorage.setItem(LOG_KEY, JSON.stringify(o)); } catch (_) {} };
   // Catatan juga menyimpan versi terpasang per akun ({ accVer: { 'nama akun': '2.1' } }), dari nama file saat dipasang
-  const noteInstall = (skill, accName, ver) => {
+  // v2.10: catatan juga menyimpan nama file terakhir yang berhasil dipasang ({ file, ver }) sebagai pembanding file berikutnya.
+  const noteInstall = (skill, accName, ver, fileName) => {
     const o = readLog(); const e = o[skill] || { at: 0, accounts: [] };
     e.at = Date.now(); if (!e.accounts.includes(accName)) e.accounts.push(accName);
     e.accVer = e.accVer || {}; e.accVer[accName] = ver || '';
+    if (fileName && (!e.ver || !ver || RC.cmpVersion(ver, e.ver) !== -1)) { e.file = fileName; e.ver = ver || ''; }
     o[skill] = e; writeLog(o);
   };
   // Perlu update untuk akun ini? Ya kalau skill tercatat terpasang di akun itu lewat aplikasi dan versi file lebih tinggi
   // (atau versi terpasang tidak diketahui sementara file bernomor versi). Versi file sama/lebih rendah: pasang biasa (timpa).
-  function needsUpdate(skillName, accName, fileVer) {
-    const e = readLog()[skillName];
-    if (!e || !e.accounts.includes(accName) || !fileVer) return false;
-    const have = (e.accVer || {})[accName] || '';
-    const c = RC.cmpVersion(fileVer, have);
-    return c === null ? true : c > 0;
-  }
+  const decide = (skillName, accName, fileVer) => RC.skillDecide(readLog()[skillName], accName, fileVer);
+  const needsUpdate = (skillName, accName, fileVer) => decide(skillName, accName, fileVer).act === 'update';
 
   const ready = () => { const G = g(); return !!(typeof native !== 'undefined' && native && G && G.bait && G.projWrite && R() && R().ready()); };
 
@@ -56,18 +53,27 @@
   }
 
   // Pasang ke satu akun. Mengembalikan { ok, kind, msg } dengan kind: ok | has | loggedout | busy | fail
-  // update = hapus versi lama di Plugins (titik tiga > Delete) dulu, lalu pasang file baru. Alamatnya daftar Plugins, bukan halaman unggah.
-  async function installOne(a, file, skillName, force, update) {
+  // v2.10: tidak ada lagi hapus-dulu. Selalu buka daftar Plugins dulu (command 'update'): kalau skill itu sudah ada di akun, ketuk
+  // "Upload new version", jatuhkan file, setujui konfirmasi. Kalau belum ada ('why:skill-absent'), pasang biasa lewat halaman unggah.
+  // Ini juga yang menjalankan protokol update bila aplikasi tidak punya catatan tetapi claude.ai sudah punya skill itu.
+  async function installOne(a, file, skillName) {
     const G = g();
+    if (cancelReq) return { ok: false, kind: 'fail', msg: 'dibatalkan' };
+    let res;
+    try { res = await G.bait({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'update', expect: skillName, uploads: [file.path], timeoutMs: TIMEOUT + 90000 }); }
+    catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
+    if (!(res && res.state === 'fail' && /why:skill-absent/.test(String(res.text || '')))) {
+      const v = RC.skillVerdict(res);
+      return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, v.kind === 'ok' && /versi baru/.test(String(res.text || '')) ? { label: 'diperbarui' } : {}, { cards: res.cards || '' });
+    }
     let last = null;
-    for (const url of (update ? [UPDATE_URL] : SKILL_URLS)) {
+    for (const url of SKILL_URLS) {
       if (cancelReq) return { ok: false, kind: 'fail', msg: 'dibatalkan' };
-      let res;
-      try { res = await G.bait({ accountId: a.id, url, mode: 'skill', command: update ? 'update' : force ? 'force' : '', expect: skillName, uploads: [file.path], timeoutMs: update ? TIMEOUT + 90000 : TIMEOUT }); }
+      try { res = await G.bait({ accountId: a.id, url, mode: 'skill', command: 'force', expect: skillName, uploads: [file.path], timeoutMs: TIMEOUT }); }
       catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
       last = res;
       const v = RC.skillVerdict(res);
-      if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, update && v.kind === 'ok' ? { label: 'diperbarui' } : {}, { cards: res.cards || '' });
+      if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, { cards: res.cards || '' });
     }
     const v = RC.skillVerdict(last || {});
     return Object.assign({ ok: false }, v, { cards: (last && last.cards) || '' });
@@ -85,12 +91,13 @@
     const skillOf = () => (chosen ? RC.skillNameFromFile(chosen.name) : '');
     // Akun terpilih yang perlu update (versi file lebih tinggi dari yang tercatat). Tombol berubah jadi "Update" kalau ada.
     const updList = () => (chosen ? accounts.filter((a) => pool.includes(a.id) && !okSet.has(a.id) && needsUpdate(skillOf(), a.name, fileVer())) : []);
+    const skipList = () => (chosen ? accounts.filter((a) => pool.includes(a.id) && !okSet.has(a.id) && decide(skillOf(), a.name, fileVer()).act === 'skip') : []);
     const syncBtn = () => { if (!busy) startB.textContent = updList().length ? 'Update' : 'Pasang'; };
     const describe = () => {
       const e = chosen ? readLog()[skillOf()] : null;
       const have = e && e.accVer ? [...new Set(accounts.filter((a) => pool.includes(a.id)).map((a) => (e.accVer || {})[a.name]).filter(Boolean))].join(', ') : '';
       nameEl.textContent = chosen
-        ? `${chosen.name} · ${(chosen.size / 1048576).toFixed(1)} MB · nama skill: ${skillOf() || '?'} · versi file: ${fileVer() || 'tidak terdeteksi'}${have ? ' · terpasang: ' + have : ''}${updList().length ? ' · akan dihapus lalu dipasang ulang' : ''}`
+        ? `${chosen.name} · ${(chosen.size / 1048576).toFixed(1)} MB · nama skill: ${skillOf() || '?'} · versi file: ${fileVer() || 'tidak terdeteksi'}${have ? ' · terpasang: ' + have : ''}${(readLog()[skillOf()] || {}).file ? ' · file terakhir: ' + readLog()[skillOf()].file : ''}${updList().length ? ' · akan diperbarui (Upload new version)' : ''}${!updList().length && skipList().length ? ' · akan dibatalkan: versi sama/lebih lama' : ''}`
         : 'Belum ada file. File disimpan sementara dan dihapus otomatis setelah semua akun terpasang.';
       syncBtn();
     };
@@ -113,7 +120,6 @@
         el('span', { class: 'rnum', text: on ? '✓' : '' }), el('span', { class: 'rnm', text: shortName(a.name) + (out ? ' (belum login)' : '') }));
     })); describe(); };
     paint();
-    const forceCb = el('input', { type: 'checkbox' }); forceCb.checked = true;
     describe();
     R().fs.list(SKILL_DIR).then((l) => { const f = (l || []).find((x) => SKILL_EXT_RE.test(x.path)); if (f && !chosen) { chosen = { path: SKILL_DIR + '/' + f.path, name: f.path, size: f.size || 0 }; describe(); } }).catch(() => {});
     const showList = () => {
@@ -130,10 +136,14 @@
         el('button', { type: 'button', class: 'btn-g rb', text: 'Pilih file .skill', onclick: () => fileIn.click() }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'Buang file', onclick: async () => { if (busy) return; await dropFile(); okSet.clear(); toast('File sementara dihapus.'); } }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'List skill', onclick: showList }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Reset catatan', onclick: () => {
+          if (busy) return;
+          if (!chosen) { toast('Pilih file dulu supaya nama skill diketahui.'); return; }
+          const o = readLog(); delete o[skillOf()]; writeLog(o); okSet.clear(); describe(); toast('Catatan skill ' + (skillOf() || '?') + ' dihapus.');
+        } }),
       ), fileIn, nameEl,
       el('div', { class: 'slabel', text: 'Pilih akun (akun yang belum login akan di lewati)' }), poolEl,
-      el('label', { class: 'slabel scheck' }, forceCb, el('span', { text: 'Timpa skill yang sudah terpasang/update file skill' })),
-      el('div', { class: 'hint2', text: 'Dipasang lewat claude.ai/plugins/new/upload (cadangan: claude.ai/plugins > Add > Upload plugin). Skill butuh Code execution menyala di tiap akun (tidak diubah aplikasi). Tombol Update (versi file lebih tinggi dari yang tercatat): aplikasi membuka claude.ai/plugins, menghapus skill lama (titik tiga > Delete), lalu memasang file baru.' }),
+      el('div', { class: 'hint2', text: 'Dipasang lewat claude.ai/plugins/new/upload (cadangan: claude.ai/plugins > Add > Upload plugin). Skill butuh Code execution menyala di tiap akun (tidak diubah aplikasi). Aplikasi mencatat nama file terakhir yang terpasang dan membandingkan versinya dengan file baru: versi sama atau lebih lama dibatalkan (kecuali pemasangan pertama di akun itu). Versi lebih tinggi: aplikasi membuka claude.ai/plugins, ketuk Upload new version, jatuhkan file, setujui konfirmasi (tanpa menghapus skill lama). Kalau claude.ai sudah punya skill itu tetapi aplikasi belum punya catatan, update dijalankan juga. Tombol Reset catatan menghapus catatan skill ini (mis. skill dihapus manual di claude.ai).' }),
       outEl,
       el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => { cancelReq = true; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) {} m.remove(); } }),
@@ -149,23 +159,27 @@
       if (R().isRunning && R().isRunning()) { toast('Ada proyek estafet yang berjalan. Tunggu atau hentikan dulu.', 5000); return; }
       const skillName = RC.skillNameFromFile(chosen.name) || 'shirovideo';
       const ver = RC.skillVersionFromFile(chosen.name);
+      // v2.10: bandingkan nama file baru dengan catatan; akun yang versinya sama/lebih lama dibatalkan
+      const skipSet = new Set(); const skipLines = [];
+      for (const a of list) { const d = decide(skillName, a.name, ver); if (d.act === 'skip') { skipSet.add(a.id); skipLines.push(`${shortName(a.name)}: dibatalkan, ${d.why}`); } }
+      if (skipSet.size === list.length) { outEl.textContent = 'Pemasangan dibatalkan.\n' + skipLines.join('\n') + '\n\nGunakan file dengan nomor versi lebih tinggi, atau ketuk Reset catatan bila skill sudah dihapus manual di claude.ai.'; toast('Dibatalkan: versi file sama atau lebih lama.', 5000); return; }
       busy = true; cancelReq = false; checking = true; startB.textContent = 'Batal';
-      const lines = [];
+      const lines = skipLines.slice();
       const show = () => { outEl.textContent = lines.join('\n'); };
       try {
         for (let i = 0; i < list.length; i++) {
           const a = list[i];
+          if (skipSet.has(a.id)) continue;
           if (cancelReq) { lines.push('Dibatalkan.'); break; }
           lines.push(`(${i + 1}/${list.length}) ${shortName(a.name)} ...`); show();
-          const upd = needsUpdate(skillName, a.name, ver);
-          const r = await installOne(a, chosen, skillName, forceCb.checked, upd);
+          const r = await installOne(a, chosen, skillName);
           lines[lines.length - 1] = `(${i + 1}/${list.length}) ${shortName(a.name)}: ${r.label}${ver && r.ok ? ' v' + ver : ''}${r.detail ? ' · ' + r.detail : ''}`;
-          if (r.ok) { okSet.add(a.id); noteInstall(skillName, a.name, ver); }
+          if (r.ok) { okSet.add(a.id); noteInstall(skillName, a.name, ver, chosen.name); }
           if (!r.ok && r.cards) lines.push('   ' + String(r.cards).slice(0, 260));
           show();
           if (r.kind === 'busy') { lines.push('Sesi tersembunyi sedang dipakai. Berhenti.'); break; }
         }
-        const allOk = accounts.filter((a) => pool.includes(a.id)).every((a) => okSet.has(a.id));
+        const allOk = accounts.filter((a) => pool.includes(a.id)).every((a) => okSet.has(a.id) || skipSet.has(a.id));
         if (allOk && !cancelReq) { await dropFile(); lines.push('', 'Semua akun terpasang. File sementara dihapus dari penyimpanan aplikasi.'); }
         else lines.push('', `Terpasang ${okSet.size}/${pool.length} akun. File sementara disimpan supaya bisa diulang untuk akun yang gagal (ketuk Pasang lagi), atau pasang manual lewat Plugins > Add > Upload plugin.`);
         show();
@@ -197,8 +211,8 @@
       const list = [];
       for (const a of accounts) {
         if (a.check && a.check.state === 'loggedout') continue;
-        const upd = needsUpdate(name, a.name, ver);
-        if (!(e && e.accounts.includes(a.name)) || upd) list.push({ a, upd });
+        const d = RC.skillDecide(e, a.name, ver);
+        if (d.act !== 'skip') list.push({ a, upd: d.act === 'update' });
       }
       if (list.length) todo.push({ s, name, ver, list });
     }
@@ -235,9 +249,9 @@
           if (cancelReq) { allOk = false; break; }
           const { a, upd } = t.list[i];
           lines.push(`  (${i + 1}/${t.list.length}) ${shortName(a.name)} ...`); show();
-          const res = await installOne(a, saved, t.name, true, upd);
+          const res = await installOne(a, saved, t.name);
           lines[lines.length - 1] = `  (${i + 1}/${t.list.length}) ${shortName(a.name)}: ${res.label}${res.detail ? ' · ' + res.detail : ''}`;
-          if (res.ok) { noteInstall(t.name, a.name, t.ver); done++; } else { allOk = false; fails++; if (res.cards) lines.push('     ' + String(res.cards).slice(0, 200)); }
+          if (res.ok) { noteInstall(t.name, a.name, t.ver, t.s.file); done++; } else { allOk = false; fails++; if (res.cards) lines.push('     ' + String(res.cards).slice(0, 200)); }
           show();
           if (res.kind === 'busy') { lines.push('Sesi tersembunyi sedang dipakai. Berhenti.'); allOk = false; await R().fs.del(saved.path).catch(() => {}); break outer; }
         }
