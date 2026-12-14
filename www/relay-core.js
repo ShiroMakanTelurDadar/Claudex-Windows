@@ -142,7 +142,7 @@
     return renumber([{
       gate: true,
       title: 'Naskah, narasi, kebutuhan aset',
-      instructions: 'HANYA siapkan bahan teks sesuai brief: buka ruang kerja (build_project.py init), lalu tulis plan/brief.md, plan/narasi_fishaudio.txt, plan/scenes.json, dan plan/naskah_<slug>.txt (validasi dengan skrip skill). ' +
+      instructions: 'HANYA siapkan bahan teks sesuai brief: buka ruang kerja (build_project.py init), lalu tulis plan/brief.md, plan/narasi_fishaudio.txt, plan/scenes.json, plan/naskah_<slug>.txt (validasi dengan skrip skill), dan plan/karakter.json (karakter selain narator dan hypercar yang tampil menurut naskah, termasuk binatang). ' +
         'Buat KEBUTUHAN_ASET_<slug>.txt (make_asset_list.py, pakai --extra untuk model / animasi baru) DI DALAM folder proyek supaya ikut zip. ' +
         'JANGAN menulis kode topik, pose, kamera, atau scene 3D. Aplikasi akan berhenti setelah tahap ini supaya pemilik proyek membuat suara narasi dan menambahkan aset.',
     }].concat(steps));
@@ -510,6 +510,32 @@
     return lines.join('\n');
   }
 
+  // ---------- Claudex vid: rencana tetap + checkpoint per tahap skill ----------
+  // Tanpa chat rencana dan tanpa "pecah tahap": satu tahap aplikasi boleh memakan banyak chat,
+  // tiap chat melanjutkan dari checkpoint terakhir. Zip stage_NN.zip hanya dibuat saat tahap tuntas.
+  const SHIRO_IDLE_MAX = 4;   // chat berturut-turut tanpa satu pun tahap skill baru: berhenti
+  const shiroBuildStep = () => ({
+    title: 'Bangun video sampai zip final',
+    instructions: 'Kerjakan SEMUA tahap skill yang masih [ ] di tabel checkpoint.py, berurutan, satu per satu, sampai zip final. Jangan membuat rencana baru dan jangan memecah tahap. Kalau jatah habis di tengah, chat berikutnya melanjutkan dari checkpoint.',
+  });
+  function shiroPlan(gate) {
+    const steps = [shiroBuildStep()];
+    return { summary: 'Video explainer dengan skill shirovideo. Progres dicatat skill di plan/progress.json.', steps: gate ? addGateStep(steps) : renumber(steps) };
+  }
+  // Proyek lama (rencana banyak tahap / hasil pecahan): tahap yang sudah selesai dipertahankan, sisanya diringkas.
+  function shiroUpgrade(plan, state) {
+    let i = 0;
+    while (i < plan.steps.length && (state[plan.steps[i].id] || {}).status === 'done') i++;
+    const rest = plan.steps.slice(i);
+    if (!rest.length || rest.some((s) => s.revision)) return null;
+    const steps = plan.steps.slice(0, i);
+    if (rest.some((s) => s.gate)) steps.push(addGateStep([])[0]);
+    const a = rest.find((s) => s.assetPaths);
+    if (a) steps.push(Object.assign(installStep(a.assetPaths.map((p) => p.split('/').pop())), { assetPaths: a.assetPaths.slice() }));
+    steps.push(shiroBuildStep());
+    return Object.assign({}, plan, { steps: renumber(steps) });
+  }
+
   // ---------- Jenis proyek: Claudex (id 'default': gratis, tanpa skill, selalu ada batas), Claudex S (id 's': premium, estafet yang sama tanpa batas + mode hemat token), Claudex Doc (laporan akademik, skill laporan-akademik) dan Claudex vid (id 'shiro': video, skill shirovideo) ----------
   // Proyek lama tanpa job.type tetap memakai prompt umum di atas. Jenis baru memakai alur estafet yang sama (rencana -> tahap -> zip kumulatif),
   // hanya prompt, aturan tahap, dan jenis lampiran yang menyesuaikan skill.
@@ -579,7 +605,7 @@
   const SHIRO_RULES = [
     'ATURAN JENIS SHIRO (video explainer):',
     '- Semua pekerjaan memakai skill shirovideo (cari foldernya: `ls -d /mnt/skills/*/shirovideo`). Baca SKILL.md-nya dulu dan ikuti Aturan keras-nya.',
-    '- GLB Dona dan hypercar SUDAH ada di dalam skill (assets/bundled-models). Jangan diminta, jangan dicari, jangan dibuat ulang.',
+    '- Model: SELALU minta model narator DAN hypercar (hypercar bagian dari setiap video). Tulis plan/karakter.json dari naskah untuk karakter lain yang tampil ({\"sidechar\": [{\"nama\": \"Kuda\", \"scene\": [\"S03\"], \"binatang\": true}]}, atau {\"sidechar\": []}). Skill tidak punya model bawaan.',
     '- Sandbox tidak punya jaringan: jangan mengunduh aset, jangan `npm install`, jangan merender video, jangan menjalankan `tsc`. Video dirender pemilik proyek di laptopnya.',
     '- Mesin skill (mocap, rig, wajah, lip-sync, toon, PixelStage, subtitle, audio) tidak boleh diubah. Narasi video selalu bahasa Inggris.',
   ].join('\n');
@@ -781,14 +807,14 @@
         'ATURAN TAHAP (wajib, jenis Shiro):',
         '- Ruang kerja: /home/claude/work/<slug>, slug = nama proyek dalam huruf kecil. Skill ada di folder skill shirovideo (selanjutnya <skill>).',
         prevZip
-          ? `- Lampiran chat ini: \`${prevZip}\` = checkpoint proyek sampai tahap sebelumnya. Pulihkan dengan \`python3 <skill>/scripts/checkpoint.py resume ${prevZip} --out /home/claude/work\` (memverifikasi dan memulihkan GLB Dona). Lanjutkan dari situ: jangan ulang tahap yang sudah [x], jangan tanya ulang brief (baca plan/brief.md).`
+          ? `- Lampiran chat ini: \`${prevZip}\` = checkpoint proyek terakhir. Pulihkan dengan \`python3 <skill>/scripts/checkpoint.py resume ${prevZip} --out /home/claude/work\` (memverifikasi isi). Lanjutkan dari situ: jangan ulang tahap yang sudah [x], jangan tanya ulang brief (baca plan/brief.md).`
           : '- Ini tahap pertama: mulai dengan `build_project.py init` (jalur A atau B sesuai skill), simpan brief dan asumsi di plan/brief.md. Lampiran dari pemilik proyek (zip aset, mp3, srt, GLB, checkpoint) = bahan; periksa isinya sesuai Langkah 0 skill. Lampiran checkpoint = pulihkan dengan `checkpoint.py resume`.',
-        '- Tiap tahap skill yang selesai: `python3 <skill>/scripts/checkpoint.py done <proyek> <id> --no-pack` (jangan pack otomatis, aplikasi yang mengatur zip).',
+        '- WAJIB tiap SATU tahap skill selesai: `python3 <skill>/scripts/checkpoint.py done <proyek> <id>` (otomatis membuat CHECKPOINT_*.zip dan LANJUT_DI_AKUN_LAIN_*.txt), lalu LANGSUNG present_files kedua file itu sebelum mulai tahap berikutnya. Limit bisa datang kapan saja; yang belum ditampilkan hilang.',
         last
           ? `- Tahap terakhir: buat KEBUTUHAN_ASET_<slug>.txt (make_asset_list.py) langsung ke dalam folder proyek, lalu kemas zip final: \`python3 <skill>/scripts/build_project.py zip --project <proyek> --zip /mnt/user-data/outputs/${zip}\`.`
           : `- Hasil akhir tahap ini = SATU zip bernama persis \`${zip}\` di /mnt/user-data/outputs/, dibuat dengan \`python3 <skill>/scripts/checkpoint.py pack <proyek> --out /mnt/user-data/outputs/${zip}\`.`,
-        '- Setelah zip jadi, tampilkan HANYA zip itu (present_files). Jangan menampilkan CHECKPOINT_*.zip, LANJUT_DI_AKUN_LAIN_*.txt, atau file lain, dan jangan menulis zip lain. Zip harus di bawah 25 MB.',
-        '- Kerjakan hanya tahap ini. Tidak ada render, tidak ada npm install, tidak ada tsc.',
+        `- Setelah SEMUA tugas tahap ini tuntas (bukan sebelumnya), buat dan tampilkan \`${zip}\` (present_files). Zip harus di bawah 25 MB.`,
+        '- Kerjakan hanya tugas tahap ini. Tidak ada render, tidak ada npm install, tidak ada tsc.',
         '- Akhiri jawaban dengan satu blok kode berbahasa `state` (maksimal 8 baris): keputusan penting dan hal yang perlu diketahui tahap berikutnya.',
       ].join('\n');
     }
@@ -1259,7 +1285,7 @@
     renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
-    skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
+    skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, SHIRO_IDLE_MAX, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
     buildProgress, finalDocRe, slimZip, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
