@@ -206,17 +206,47 @@
       try { if (!ev.clipboardData) Object.defineProperty(ev, 'clipboardData', { value: dt }); } catch (_) {}
       el.dispatchEvent(ev);
     };
-    setValue(c, text);
-    let ok = !!(await waitFor(inserted, hasAttach ? 12000 : 3000, 200));
-    if (!ok) {   // coba lagi: bersihkan lalu isi ulang di kolom yang sekarang aktif
-      const c2 = composer() || c;
-      setValue(c2, text);
-      ok = !!(await waitFor(inserted, hasAttach ? 12000 : 3000, 200));
+    // Teks besar sekali masuk hanya terisi sebagian (log: 6019/27658), jadi diisi per potongan di akhir isi kolom.
+    // Tiap potongan dicek tumbuh dulu sebelum lanjut; potongan yang macet diulang sekali.
+    const lenNow = () => norm(composerText(composer())).length;
+    const total = norm(text).length;
+    const chunks = [];
+    for (let i = 0; i < text.length;) {
+      let j = Math.min(i + 2500, text.length);
+      if (j < text.length) { const nl = text.lastIndexOf('\n', j); if (nl > i + 500) j = nl + 1; }
+      chunks.push(text.slice(i, j));
+      i = j;
     }
-    if (!ok) {   // terakhir: tempel
-      const c3 = composer() || c;
-      pasteText(c3, text);
-      ok = !!(await waitFor(inserted, 8000, 200));
+    const putChunk = (el, part, first) => {
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') { setValue(el, first ? part : el.value + part); return; }
+      el.focus();
+      try {
+        const sel = window.getSelection();
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        if (!first) r.collapse(false);   // akhir isi: potongan ditambahkan, bukan menimpa
+        sel.removeAllRanges();
+        sel.addRange(r);
+        if (!document.execCommand('insertText', false, part)) throw new Error('execCommand');
+      } catch (_) { pasteText(el, first ? part : composerText(el) + part); }
+    };
+    let ok = false;
+    if (chunks.length === 1) {
+      setValue(c, text);
+      ok = !!(await waitFor(inserted, 4000, 200));
+    } else {
+      let good = true;
+      for (let k = 0; k < chunks.length && good; k++) {
+        const before = lenNow();
+        const want = norm(chunks[k]).length;
+        for (let tr = 0; tr < 2; tr++) {
+          putChunk(composer() || c, chunks[k], k === 0);
+          if (await waitFor(() => lenNow() >= (k === 0 ? 0 : before) + want * 0.98, 6000, 100)) break;
+          if (tr === 1) good = false;
+        }
+        await sleep(30);
+      }
+      ok = good && !!(await waitFor(() => lenNow() >= total * 0.98 && inserted(), 5000, 200));
     }
     if (!ok) {
       lastSendDiag = `isi=${norm(composerText(composer())).length}/${norm(text).length} editable=${document.querySelectorAll('[contenteditable="true"]').length}`;
@@ -609,12 +639,22 @@
     phase('unggah:tunggu-halaman');
     if (!(await waitFor(composer, 40000, 300))) { attachDiag = 'composer-tidak-ada'; return 'no-file-input'; }
     if (performance.now() < 8000) await sleep(800);   // halaman baru dimuat: beri jeda; chat yang sudah terbuka tidak perlu
+    // Antrean lampiran: audio (mp3/wav) paling akhir, lalu 2 file per gelombang. Tiap gelombang ditunggu sampai kartunya tampil dan
+    // selesai diunggah sebelum gelombang berikutnya, supaya halaman tidak menerima 6 unggahan sekaligus.
+    const AUDIO_RE = /\.(mp3|wav|m4a|ogg)$/i;
+    const ordered = [...files.filter((f) => !AUDIO_RE.test(f.name)), ...files.filter((f) => AUDIO_RE.test(f.name))];
+    const WAVE = 2;
+    let hasImgAll = false;
+    for (let bi = 0; bi < ordered.length; bi += WAVE) {
+      const batch = ordered.slice(bi, bi + WAVE);
+      if (batch.some((f) => /^image\//.test(f.type))) hasImgAll = true;
+      const err = await (async () => {
     phase('unggah:pasang');
     const dt = new DataTransfer();
-    for (const f of files) dt.items.add(f);
+    for (const f of batch) dt.items.add(f);
     // Semua file harus tampil sebagai kartu lampiran (awalan nama, karena nama panjang bisa dipotong di tampilan)
-    const hasImg = files.some((f) => /^image\//.test(f.type));
-    const keys = files.filter((f) => !/^image\//.test(f.type)).map((f) => f.name.replace(/\.[^.]+$/, '').toLowerCase().slice(0, 12));
+    const hasImg = batch.some((f) => /^image\//.test(f.type));
+    const keys = batch.filter((f) => !/^image\//.test(f.type)).map((f) => f.name.replace(/\.[^.]+$/, '').toLowerCase().slice(0, 12));
     const seen = () => { const t = (document.body.innerText || '').toLowerCase(); return keys.every((k) => t.includes(k)); };
     const fileInput = () => document.querySelector('input[type="file"]');   // input file sering tersembunyi: tidak perlu terlihat
     const attachBtn = () => [...document.querySelectorAll('button')].find((b) => vis(b) && /attach|add files|upload|lampir|unggah|tambah|add content|plus/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-testid') || '')));
@@ -656,6 +696,14 @@
       attachDiag = `putaran=${round + 1} cara=${used} input=${document.querySelectorAll('input[type="file"]').length} tombol=${attachBtn() ? 1 : 0}`;
     }
     if (!shown) return fileInput() ? 'upload-not-shown' : 'no-file-input';
+    phase('unggah:gelombang-' + (Math.floor(bi / WAVE) + 1));
+    await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), 60000, 500);   // gelombang ini selesai diunggah dulu
+    await sleep(hasImg ? 700 : 400);
+      return '';
+      })();
+      if (err) return err;
+    }
+    const hasImg = hasImgAll;
     // Kartu lampiran tampil: beri waktu selesai mengunggah
     phase('unggah:tunggu-kartu');
     await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), 60000, 500);
