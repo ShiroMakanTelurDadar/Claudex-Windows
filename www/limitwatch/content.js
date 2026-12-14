@@ -70,7 +70,8 @@
     }
     return null;
   }
-  const composerText = (c) => (c ? (c.value !== undefined ? c.value : c.innerText || c.textContent || '') : '').replace(/​/g, '').trim();
+  // textContent, bukan innerText: innerText bergantung pada layout dan terpotong di sesi tersembunyi (teks 27 ribu karakter terbaca ~5 ribu padahal sudah masuk semua)
+  const composerText = (c) => (c ? (c.value !== undefined ? c.value : c.textContent || c.innerText || '') : '').replace(/​/g, '').trim();
 
   function buttons() { return [...document.querySelectorAll('button, [role="button"]')].filter(vis); }
   // Tombol kirim: dikenali dari label atau data-testid. Tombol yang masih nonaktif (mis. lampiran belum selesai diunggah) tidak dihitung.
@@ -253,6 +254,24 @@
         await sleep(30);
       }
       ok = good && !!(await waitFor(() => lenNow() >= total * 0.98 && inserted(), 5000, 200));
+    }
+    if (!ok && text.length > 3000) {
+      // Log: editor berhenti menerima teks di ~5-6 ribu karakter walau lampiran sudah beres dan waktu cukup. Jalur cadangan: teks panjang
+      // dipasang sebagai lampiran instruksi.txt (seperti yang dilakukan claude.ai sendiri untuk tempelan panjang), pesannya cuma baris pertama + rujukan.
+      phase('kirim:teks-jadi-lampiran');
+      const cc = composer() || c;
+      if (cc.tagName === 'TEXTAREA' || cc.tagName === 'INPUT') setValue(cc, '');
+      else {
+        cc.focus();
+        try { const sel = window.getSelection(); const r = document.createRange(); r.selectNodeContents(cc); sel.removeAllRanges(); sel.addRange(r); document.execCommand('delete'); } catch (_) {}
+      }
+      const aerr = await attachFiles([new File([text], 'instruksi.txt', { type: 'text/plain' })]);
+      if (aerr) { lastSendDiag = 'instruksi.txt=' + aerr; return 'text-not-inserted'; }
+      hasAttach = true;
+      const first = text.trim().split('\n')[0].slice(0, 300);
+      const short = `${first}\n\n(Instruksi lengkap ada di lampiran instruksi.txt. Baca seluruh isinya, lalu kerjakan persis seperti tertulis di sana.)`;
+      setValue(composer() || c, short);
+      ok = !!(await waitFor(() => norm(composerText(composer())).includes(norm(short).slice(0, 20)), 5000, 200));
     }
     if (!ok) {
       lastSendDiag = `isi=${norm(composerText(composer())).length}/${norm(text).length} editable=${document.querySelectorAll('[contenteditable="true"]').length}`;
@@ -641,6 +660,10 @@
   async function attachUploads(list, kind = 'getUpload') {
     const files = await readUploadFiles(list, kind);
     if (typeof files === 'string') return files;
+    return attachFiles(files);
+  }
+  // Pasang objek File ke chat (bergelombang). Dipakai attachUploads dan cadangan "teks panjang jadi lampiran" di typeAndSend.
+  async function attachFiles(files) {
     // Halaman chat harus sudah siap (kolom chat ada) sebelum mencari input file; kalau terlalu cepat, input belum dibuat
     phase('unggah:tunggu-halaman');
     const attachEnd = Date.now() + ATTACH_TOTAL_MS;
