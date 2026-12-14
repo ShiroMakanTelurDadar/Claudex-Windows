@@ -416,7 +416,12 @@
     'ATURAN SIMPAN (wajib, limit bisa datang kapan saja): simpan checkpoint SETELAH SETIAP TAHAP selesai, bukan hanya di TITIK SIMPAN. Jangan mulai tahap berikutnya sebelum itu.',
     'Caranya: tandai tahap dengan checkpoint.py done (skill v2.4 otomatis pack; kalau tidak, jalankan checkpoint.py pack sendiri), lalu present_files untuk zip checkpoint dan LANJUT_DI_AKUN_LAIN txt. Satu tahap = satu checkpoint. Tahap yang terpotong limit boleh hilang, tahap yang sudah selesai tidak boleh.',
     'Kerjakan satu tahap kecil per giliran dan jangan menggabung beberapa tahap dalam satu langkah panjang.',
+    'BATAS SESI (wajib): chat ini mengerjakan PALING BANYAK 2 tahap skill (hanya 1 bila tahapnya kode-scenes3d, kode-props, kode-boards, atau kode-illus). Setelah checkpoint tahap terakhir itu ditampilkan (present_files), tulis satu baris `SESI SELESAI` lalu BERHENTI. Jangan lanjut ke tahap berikutnya: chat baru yang melanjutkan dari checkpoint. Pengecualian: tahap terakhir (cek + zip) boleh dituntaskan penuh.',
+    'BACA SEDIKIT: baca SKILL.md hanya bagian Langkah yang dipakai tahap ini (grep/sed), bukan seluruhnya. JANGAN membaca references/examples/naskah_* dan prompt_* utuh; pakai grep atau head -c 3000 pada bagian yang perlu. Tahap `prompt` dan `naskah` setelah gerbang: tandai `checkpoint.py done <proyek> <id> --skip` (naskah sudah dibuat di tahap pertama, prompt tidak dipakai).',
+    'EDIT, JANGAN TULIS ULANG: file template (poses, cameras, scenes3d, props, boards, illus, overlays) diubah dengan str_replace pada bagian topiknya saja, bukan ditulis ulang penuh. Jangan menjalankan percobaan atau pemeriksaan yang tidak diminta tahap ini.',
+    'HASIL AKHIR: pada tahap terakhir, present_files SATU PER SATU (jangan digabung ke satu zip): zip proyek, KEBUTUHAN_ASET_<slug>.txt, fishaudio_gabung_<slug>.txt, fishaudio_terpisah_<slug>.zip.',
   ].join('\n');
+  const SHIRO_SESSION_MS = 20 * 60 * 1000;   // batas satu chat Claudex vid; sisa pekerjaan diambil dari chat yang sama lalu dilanjutkan di chat baru
 
   // Jenis file keluaran skill menurut namanya: checkpoint | lanjut | aset | final | ''
   function classifyOutput(name) {
@@ -424,17 +429,19 @@
     if (/^CHECKPOINT_.+\.zip$/i.test(n)) return 'checkpoint';
     if (/^LANJUT_DI_AKUN_LAIN_.+\.txt$/i.test(n)) return 'lanjut';
     if (/^KEBUTUHAN_ASET_.+\.txt$/i.test(n)) return 'aset';
+    if (/^(fishaudio_(gabung|terpisah)_.+\.(txt|zip)|naskah_.+\.txt)$/i.test(n)) return 'extra';
     if (/\.zip$/i.test(n)) return 'final';
     return '';
   }
 
   // Dari daftar unduhan satu sesi ([{path,name,size,zip}]): satu file terbaik per jenis. Zip harus berawalan PK, txt tidak boleh.
   function pickOutputs(downloads) {
-    const out = { checkpoint: null, lanjut: null, aset: null, final: null };
+    const out = { checkpoint: null, lanjut: null, aset: null, final: null, extras: [] };
     for (const d of Array.isArray(downloads) ? downloads : []) {
       if (!d || !(d.size > 20)) continue;
       const k = classifyOutput(d.name);
       if (!k) continue;
+      if (k === 'extra') { if (!!d.zip === /\.zip$/i.test(d.name)) out.extras.push(d); continue; }
       if ((k === 'checkpoint' || k === 'final') !== !!d.zip) continue;
       out[k] = d;   // yang muncul belakangan menang
     }
@@ -1285,7 +1292,7 @@
     renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
-    skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, SHIRO_IDLE_MAX, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
+    skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
     buildProgress, finalDocRe, slimZip, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
