@@ -975,15 +975,20 @@
 
   // ---------- Pasang skill ke akun ----------
   // "shirovideo-v2.4.skill" -> "shirovideo" (nama skill = nama file tanpa akhiran versi dan ekstensi)
+  // v2.10: pemisah versi boleh "v2.9", "v.2.9", "v2_9", "v2-9", "_2.9". Awalan "v" atau pemisah wajib ada, jadi "app2" tetap bernama "app2".
+  // Akhiran "_skill" dibuang bila ada nomor versi ("shirovideo_skill_v2_9.skill" -> "shirovideo").
+  const VER_TAIL_RE = /^(.*?)(?:[-_ .]*v\.?[-_ ]*|[-_ ]+)(\d+(?:[._-]\d+)*)$/i;
+  const stripExt = (name) => String(name || '').split(/[\\/]/).pop().replace(/\.(skill|zip|md)$/i, '');
   function skillNameFromFile(name) {
-    const n = String(name || '').split('/').pop().replace(/\.(skill|zip|md)$/i, '').replace(/[-_ ]?v?\d+(\.\d+)*$/i, '');
-    return n.toLowerCase();
+    const n = stripExt(name);
+    const m = VER_TAIL_RE.exec(n);
+    if (!m) return n.toLowerCase();
+    return m[1].replace(/[-_ ]skill$/i, '').toLowerCase() || n.toLowerCase();
   }
   // "laporan-akademik-v2.2.zip" -> "2.2" ('' kalau nama file tidak memuat versi)
   function skillVersionFromFile(name) {
-    const n = String(name || '').split('/').pop().replace(/\.(skill|zip|md)$/i, '');
-    const m = /[-_ ]?v?(\d+(?:\.\d+)*)$/i.exec(n);
-    return m ? m[1] : '';
+    const m = VER_TAIL_RE.exec(stripExt(name));
+    return m ? m[2].replace(/[_-]/g, '.') : '';
   }
   // Bandingkan versi "2.10" vs "2.9": 1 kalau a lebih tinggi, -1 kalau lebih rendah, 0 sama. null kalau salah satu kosong.
   function cmpVersion(a, b) {
@@ -994,6 +999,20 @@
       if (d) return d > 0 ? 1 : -1;
     }
     return 0;
+  }
+  // Putuskan tindakan untuk satu akun dari catatan pemasangan (rec = { file, ver, accounts, accVer }) dan versi file baru.
+  //  install = belum pernah tercatat di akun ini (pertama kali, atau aplikasi tidak punya catatan): pasang, atau update bila claude.ai sudah punya skill itu
+  //  update  = versi file lebih tinggi dari yang tercatat di akun ini: unggah versi baru
+  //  skip    = versi file sama / lebih rendah / tidak terbaca: batalkan untuk akun ini
+  function skillDecide(rec, accName, fileVer) {
+    const known = !!(rec && Array.isArray(rec.accounts) && rec.accounts.includes(accName));
+    if (!known) return { act: 'install', why: '' };
+    const have = ((rec.accVer || {})[accName]) || '';
+    if (!fileVer) return { act: 'skip', why: 'nama file tidak memuat nomor versi (contoh: nama_v2.10.skill)' };
+    if (!have) return { act: 'update', why: '' };
+    const c = cmpVersion(fileVer, have);
+    if (c > 0) return { act: 'update', why: '' };
+    return { act: 'skip', why: c === 0 ? `versi ${fileVer} sama dengan yang terpasang` : `versi ${fileVer} lebih lama dari yang terpasang (v${have})` };
   }
   // Hasil G.bait mode "skill" -> { kind: ok|has|loggedout|busy|fail, label, detail, retryUrl }
   // retryUrl = tombol unggah tidak ditemukan di halaman ini, coba alamat Skills yang lain.
@@ -1292,7 +1311,7 @@
     renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
-    skillNameFromFile, skillVersionFromFile, cmpVersion, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
+    skillNameFromFile, skillVersionFromFile, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
     buildProgress, finalDocRe, slimZip, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
