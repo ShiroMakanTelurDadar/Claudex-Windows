@@ -226,6 +226,7 @@ function buildDiag() {
 function newRun(accountId, mode) {
   return {
     accountId, mode: mode || '', cmd: '', expect: '', uploads: [],
+    project: '', upStart: 0, upTotal: 0,
     ready: true, readyAt: 0, settled: false, settledAt: 0, seq: 0,
     checkState: '', checkText: '', checkUrl: '', checkStateAt: 0,
     bait: { done: false, outcome: '', text: '', url: '', deleted: false, data: '', sent: false, cards: '' },
@@ -336,7 +337,19 @@ async function runCheck({ accountId, url, timeoutMs }) {
   }
 }
 
-async function runBait({ accountId, url, mode, command, timeoutMs, uploads, expect }) {
+const UPLOAD_MAX_MS = 60 * 60 * 1000;   // waktu unggah tidak dihitung ke batas sesi, paling lama segini
+const uploadMs = (r) => Math.min(UPLOAD_MAX_MS, r.upTotal + (r.upStart ? now() - r.upStart : 0));
+// Kejadian dari halaman (unggah, kirim, balasan) langsung ditulis ke log proyek supaya terlihat saat masih berjalan
+function projLog(r, ev, data) {
+  if (!r.project || /[\\/]|\.\./.test(r.project)) return;
+  try {
+    const dir = path.join(projRoot(), r.project, 'State');
+    if (!fs.existsSync(dir)) return;
+    fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify(Object.assign({}, data, { t: Date.now(), ev: String(ev || '').slice(0, 30) })) + '\n');
+  } catch (_) { /* log tidak boleh menggagalkan sesi */ }
+}
+
+async function runBait({ accountId, url, mode, command, timeoutMs, uploads, expect, project }) {
   timeoutMs = timeoutMs || 240000;
   if (run && now() < runDeadline) return { state: 'fail', error: 'busy' };
   killStale();
@@ -344,7 +357,8 @@ async function runBait({ accountId, url, mode, command, timeoutMs, uploads, expe
   resetDiag();
   const r = newRun(accountId, mode);
   run = r;
-  runDeadline = now() + timeoutMs + 120000;
+  runDeadline = now() + timeoutMs + 120000 + UPLOAD_MAX_MS;
+  r.project = String(project || '');
   r.cmd = command || '';
   r.expect = expect || '';
   const root = projRoot();
@@ -367,7 +381,8 @@ async function runBait({ accountId, url, mode, command, timeoutMs, uploads, expe
       const t = now();
       const base = r.readyAt > 0 ? r.readyAt : start;
       const silent = !!r.mode && t - Math.max(base, diag.lastMsgAt) > 240000;
-      const expired = silent || t - base > timeoutMs || t - start > timeoutMs + 25000;
+      const up = uploadMs(r);
+      const expired = silent || t - base - up > timeoutMs || t - start - up > timeoutMs + 25000;
       if (cancelFlag) { cancelFlag = false; closeRunWindow(r); run = null; return { state: 'fail', error: 'cancel' }; }
       if (r.bait.done || expired) {
         const b = r.bait;
@@ -381,7 +396,7 @@ async function runBait({ accountId, url, mode, command, timeoutMs, uploads, expe
           text: b.done ? b.text : (silent ? 'why:silent fase=' + diag.phase : 'why:timeout fase=' + diag.phase),
           url: b.url || (salv ? diag.pageUrl : ''), deleted: b.deleted, data: b.data, partial: r.workPartial, timedOut: !b.done, sent: b.sent || salv, cards: b.cards,
           downloads: r.downloads.map((d) => ({ path: d.path, name: d.name, size: d.size, zip: d.zip })),
-          diag: buildDiag(), view: 'window',
+          diag: buildDiag(), view: 'window', upSec: Math.round(uploadMs(r) / 1000),
         };
         closeRunWindow(r); run = null;
         return res;
@@ -417,6 +432,15 @@ function handleLw(wcId, msg) {
   }
 
   switch (type) {
+    case 'upload':
+      if (bg) {
+        if (msg.on) { if (!r.upStart) r.upStart = now(); }
+        else if (r.upStart) { r.upTotal += now() - r.upStart; r.upStart = 0; }
+      }
+      return undefined;
+    case 'log':
+      if (bg) { trail(String(msg.ev || '')); projLog(r, msg.ev, msg.data); }
+      return undefined;
     case 'phase':
       if (bg) { diag.phase = String(msg.p || ''); diag.phaseAt = now(); trail('f:' + diag.phase); }
       return undefined;
@@ -622,7 +646,7 @@ const plugins = {
       const modes = ['verify', 'delete', 'continue', 'work', 'dump', 'collect', 'uploadtest', 'skill'];
       return runBait({
         accountId: a.accountId || 'default', url: a.url, mode: modes.includes(raw) ? raw : 'send',
-        command: a.command || '', timeoutMs: a.timeoutMs, uploads: Array.isArray(a.uploads) ? a.uploads : [], expect: a.expect || '',
+        command: a.command || '', timeoutMs: a.timeoutMs, uploads: Array.isArray(a.uploads) ? a.uploads : [], expect: a.expect || '', project: a.project || '',
       });
     },
     workLive: () => ({ active: !!run, partial: run ? run.workPartial : '', fase: diag.phase, detik: run ? Math.round((now() - diag.up0) / 1000) : 0 }),
