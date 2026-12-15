@@ -1069,7 +1069,7 @@
         rest = send.filter((p) => !models.some((m) => m.path === p));
         job.assetSplit = true;
       }
-      const step = Object.assign(RC.installStep(rest.map((p) => p.split('/').pop()), o.missing, o.note), { assetPaths: rest });
+      const step = Object.assign(RC.installStep(rest.map((p) => p.split('/').pop()), o.missing, o.note, o.roles), { assetPaths: rest });
       const steps = job.plan.steps.slice(0, at).concat(batches, rest.length || !batches.length ? [step] : [], job.plan.steps.slice(at));
       // Tahap terakhir juga butuh narasi dan subtitle (file kecil) untuk pemeriksaan sinkronisasi
       const small = send.filter((p) => /\.(mp3|wav|m4a|ogg|srt|vtt)$/i.test(p));
@@ -1105,7 +1105,7 @@
     if (!outs.some((f) => f.path === prev.zip)) { notice('Hasil akhir tidak ditemukan', `File ${prev.zip} sudah tidak ada di Output file proyek ini, jadi aset tidak bisa dipasang.`); return false; }
     const idx = job.plan.steps.length;
     const n = job.plan.steps.filter((x) => x.assets).length + 1;
-    const step = RC.assetStep(idx, files, o.missing, o.note, n);
+    const step = RC.assetStep(idx, files, o.missing, o.note, n, o.roles);
     step.assetPaths = await stashAssets(job, files, step.id);
     if (step.assetPaths.some((p) => p.indexOf('/kirim/') >= 0)) step.instructions += '\nModel besar dilampirkan sebagai versi ringan (tekstur dikecilkan) atau *.info.txt (hanya daftar nama). Aplikasi menimpanya dengan file asli saat ekstrak; jangan masukkan ke zip.';
     step.instructions += '\nZip hasil harus di bawah 25 MB: kalau aset terlalu besar untuk dimasukkan, jangan dimasukkan ke zip; cukup dipakai untuk sinkronisasi dan dicatat di KEBUTUHAN_ASET.';
