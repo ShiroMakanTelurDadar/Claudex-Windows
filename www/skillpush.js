@@ -62,6 +62,7 @@
     let res;
     try { res = await G.bait({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'update', expect: skillName, uploads: [file.path], timeoutMs: TIMEOUT + 90000 }); }
     catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
+    const absentSnap = (res && res.cards) || '';
     if (!(res && res.state === 'fail' && /why:skill-absent/.test(String(res.text || '')))) {
       const v = RC.skillVerdict(res);
       return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, v.kind === 'ok' && /versi baru/.test(String(res.text || '')) ? { label: 'diperbarui' } : {}, { cards: res.cards || '' });
@@ -73,10 +74,10 @@
       catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
       last = res;
       const v = RC.skillVerdict(res);
-      if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, { cards: res.cards || '' });
+      if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, { cards: ((res.cards || '') + (v.kind === 'fail' && absentSnap ? ' || daftar Plugins (skill tidak ketemu di sana): ' + absentSnap : '')).slice(0, 700) });
     }
     const v = RC.skillVerdict(last || {});
-    return Object.assign({ ok: false }, v, { cards: (last && last.cards) || '' });
+    return Object.assign({ ok: false }, v, { cards: (((last && last.cards) || '') + (absentSnap ? ' || daftar Plugins: ' + absentSnap : '')).slice(0, 700) });
   }
 
   function open() {
@@ -175,7 +176,7 @@
           const r = await installOne(a, chosen, skillName);
           lines[lines.length - 1] = `(${i + 1}/${list.length}) ${shortName(a.name)}: ${r.label}${ver && r.ok ? ' v' + ver : ''}${r.detail ? ' · ' + r.detail : ''}`;
           if (r.ok) { okSet.add(a.id); noteInstall(skillName, a.name, ver, chosen.name); }
-          if (!r.ok && r.cards) lines.push('   ' + String(r.cards).slice(0, 260));
+          if (!r.ok && r.cards) lines.push('   ' + String(r.cards).slice(0, 700));
           show();
           if (r.kind === 'busy') { lines.push('Sesi tersembunyi sedang dipakai. Berhenti.'); break; }
         }
