@@ -142,33 +142,13 @@
     return renumber([{
       gate: true,
       title: 'Naskah, narasi, kebutuhan aset',
-      instructions: 'HANYA siapkan bahan teks sesuai brief: buka ruang kerja (build_project.py init), lalu tulis plan/brief.md, plan/narasi_fishaudio.txt, plan/scenes.json, plan/naskah_<slug>.txt (validasi dengan skrip skill), dan plan/karakter.json ("hypercar": true hanya bila brief menyebut hypercar tidak dinegasikan atau topik utamanya hypercar, selain itu false; sidechar = manusia selain narator yang tampil menurut naskah; objek = benda atau binatang selain hypercar yang tampil). ' +
+      instructions: 'HANYA siapkan bahan teks sesuai brief: buka ruang kerja (build_project.py init), lalu tulis plan/brief.md, plan/narasi_fishaudio.txt, plan/scenes.json, plan/naskah_<slug>.txt (validasi dengan skrip skill), dan plan/karakter.json (karakter selain narator dan hypercar yang tampil menurut naskah, termasuk binatang). ' +
         'Buat KEBUTUHAN_ASET_<slug>.txt (make_asset_list.py, pakai --extra untuk model / animasi baru) DI DALAM folder proyek supaya ikut zip. ' +
         'JANGAN menulis kode topik, pose, kamera, atau scene 3D. Aplikasi akan berhenti setelah tahap ini supaya pemilik proyek membuat suara narasi dan menambahkan aset.',
     }].concat(steps));
   }
   // Disisipkan tepat setelah tahap jeda kalau pemilik proyek mengirim aset
-  // Brief menyebut hypercar (tidak dinegasikan) = lelucon hypercar otomatis dicentang di form aset
-  function wantsHypercar(txt) {
-    const t = String(txt || '');
-    const re = /hyper\s*-?\s*car/gi;
-    let m;
-    while ((m = re.exec(t))) {
-      const before = t.slice(Math.max(0, m.index - 45), m.index).toLowerCase();
-      if (/\b(tanpa|jangan|tidak|tak|bukan|gak|nggak|ga|no|not|without|never|hapus|buang|skip|exclude)\b\W+(\w+\W+){0,3}$/.test(before)) continue;
-      return true;
-    }
-    return false;
-  }
-  // Pilihan lelucon hypercar dari form aset + nama file final tiap peran. roles = {hypercar: bool, slots: [{file, desc}]}
-  function roleText(roles) {
-    if (!roles || typeof roles.hypercar !== 'boolean') return '';
-    const tab = (roles.slots || []).map((s) => `${s.file} = ${String(s.desc || '').slice(0, 60)}`).join('; ').slice(0, 700);
-    return `\nPilihan pemilik proyek: lelucon hypercar ${roles.hypercar ? 'YA (objek1.glb = hypercar, wajib)' : 'TIDAK (tanpa gag hypercar, objek1.glb boleh objek lain)'}. ` +
-      `Nama file final: ${tab}. Jalankan python3 scripts/gag_hypercar.py <proyek> ${roles.hypercar ? 'on' : 'off'}, buat ulang KEBUTUHAN_ASET dengan make_asset_list.py, dan tulis aset_peta.json sesuai nama itu. ` +
-      (roles.hypercar ? '' : 'Jangan menulis kode atau adegan hypercar.');
-  }
-  function installStep(files, missing, note, roles) {
+  function installStep(files, missing, note) {
     const list = files.map((f) => '- ' + f).join('\n');
     const miss = (missing || []).length ? '\nAset wajib yang belum dikirim (pakai placeholder, jangan dikarang): ' + missing.join(', ').slice(0, 300) + '.' : '';
     const nt = String(note || '').trim().slice(0, ASSET_NOTE_MAX);
@@ -179,7 +159,6 @@
         'Periksa tiap model (tulang, morph, animasi, ukuran, arah hadap) dan catat di plan/aset.md; tahap berikutnya memakai nama dari catatan itu. Pasang file ke public/ sesuai KEBUTUHAN_ASET, sesuaikan timing dan subtitle dengan durasi mp3 dan isi srt. ' +
         'Batasi pekerjaan: periksa model lewat skrip singkat (daftar tulang, morph, animasi saja), jangan membaca file biner utuh, jangan mencoba ulang berkali-kali. Satu chat pendek. ' +
         'WAJIB tulis aset_peta.json di akar proyek: {"nama file asli": "public/..."} untuk SETIAP aset (untuk *.info.txt pakai nama tanpa .info.txt). Model besar jangan dimasukkan ke zip.' +
-        roleText(roles) +
         (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
     };
   }
@@ -707,7 +686,8 @@
   const SHIRO_RULES = [
     'ATURAN JENIS SHIRO (video explainer):',
     '- Semua pekerjaan memakai skill shirovideo (cari foldernya: `ls -d /mnt/skills/*/shirovideo`). Baca SKILL.md-nya dulu dan ikuti Aturan keras-nya.',
-    '- Model: SELALU minta model narator (narrator1.glb). Hypercar hanya lelucon kecil: diminta sebagai objek1.glb HANYA bila brief menyebut hypercar (tidak dinegasikan) atau topiknya hypercar; selain itu tidak ada gag hypercar dan objek1.glb dipakai objek lain. Tulis plan/karakter.json dari naskah: {\"hypercar\": true atau false, \"sidechar\": [{\"nama\": \"Kasir burger\", \"scene\": [\"S03\"]}], \"objek\": [{\"nama\": \"Kuda\", \"scene\": [\"S05\"], \"binatang\": true}]} (sidechar = karakter manusia lain, objek = benda atau binatang), atau kosong: {\"hypercar\": false, \"sidechar\": [], \"objek\": []}. Di KEBUTUHAN_ASET tulis keterangan jelas per model, mis. \"Kasir burger [sidechar1.glb]\". Skill tidak punya model bawaan.',
+    '- Model: SELALU minta model narator DAN hypercar (hypercar bagian dari setiap video). Tulis plan/karakter.json dari naskah untuk karakter lain yang tampil ({\"sidechar\": [{\"nama\": \"Kuda\", \"scene\": [\"S03\"], \"binatang\": true}]}, atau {\"sidechar\": []}). Skill tidak punya model bawaan.',
+    '- Nama model di daftar aset: ambil dari brief atau nama file lampiran. Dilarang mengarang nama orang (mis. Vera, Bimo). Narator tanpa nama = "Narator". Karakter pendukung tanpa nama = sebut perannya di naskah (mis. "Kasir burger"). Benda atau binatang = nama bendanya.',
     '- Sandbox tidak punya jaringan: jangan mengunduh aset, jangan `npm install`, jangan merender video, jangan menjalankan `tsc`. Video dirender pemilik proyek di laptopnya.',
     '- Mesin skill (mocap, rig, wajah, lip-sync, toon, PixelStage, subtitle, audio) tidak boleh diubah. Narasi video selalu bahasa Inggris.',
   ].join('\n');
@@ -1345,16 +1325,7 @@
           lines = lines.slice(st + 1, en);
         }
       }
-      // Keterangan di baris berikutnya (format skill: "  [ ] public/model/sidechar2.glb" lalu "      MODEL 3D: Hypercar ...")
-      const nextDesc = (i) => {
-        const ind = (l) => (String(l).match(/^\s*/) || [''])[0].length;
-        const nx = lines[i + 1];
-        if (nx == null || !String(nx).trim() || ind(nx) <= ind(lines[i]) || ASSET_RE.test(nx) || /:\s*$/.test(nx)) { ASSET_RE.lastIndex = 0; return ''; }
-        ASSET_RE.lastIndex = 0;
-        return String(nx).trim().replace(/^[A-Z][A-Z0-9 ]{1,15}:\s*/, '').replace(/\s+/g, ' ');
-      };
-      for (let li = 0; li < lines.length; li++) {
-        const line = lines[li];
+      for (const line of lines) {
         if (fromReadme && !/(aset|asset|butuh|perlu|wajib|taruh|letak|pasang|simpan|salin|copy|place|put|needs?)/i.test(line)) continue;
         const toks = line.match(ASSET_RE);
         if (!toks) {
@@ -1367,8 +1338,7 @@
         }
         if (!fromReadme && (mode === 'skip' || /^\s*\[x\]/i.test(line))) continue;
         const opt = mode === 'opt' || /\b(opsional|optional)\b/i.test(line);
-        const d1 = toks.length === 1 ? (clean(line, toks[0]) || (fromReadme ? '' : nextDesc(li))) : '';
-        for (const t of toks) add(t, d1, opt, fromReadme);
+        for (const t of toks) add(t, toks.length === 1 ? clean(line, t) : '', opt, fromReadme);
       }
     };
     scan(needsTxt, false);
@@ -1397,7 +1367,7 @@
   }
   // Tahap aset: tambahan di ujung rencana, melampirkan zip hasil akhir + file aset dari pemilik proyek.
   const ASSET_NOTE_MAX = 600;
-  function assetStep(index, files, missing, note, n, roles) {
+  function assetStep(index, files, missing, note, n) {
     const list = files.map((f) => '- ' + f).join('\n');
     const miss = (missing || []).length ? '\nAset wajib yang belum dikirim (pakai placeholder yang sudah ada, jangan dikarang): ' + missing.join(', ') + '.' : '';
     const nt = String(note || '').trim().slice(0, ASSET_NOTE_MAX);
@@ -1407,7 +1377,6 @@
       instructions: `PASANG ASET dari pemilik proyek. Selain zip hasil akhir, chat ini melampirkan file aset berikut (nama file asli, jangan diganti):\n${list}${miss}\n` +
         'Pasang tiap file ke lokasi yang dibaca proyek sesuai KEBUTUHAN_ASET dan README di dalam zip (public/models, public/animations, public/audio, dst.). Gunakan skrip skill bila ada (mis. pasang_aset / build_project.py). ' +
         'Perbarui daftar KEBUTUHAN_ASET (aset yang sudah terpasang dicentang; yang masih kurang tetap ditulis) dan sinkronkan timing / subtitle bila narasi atau srt baru terpasang. Jangan mengubah hal lain.' +
-        roleText(roles) +
         (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
       zip: stageName(index),
       revision: true,
@@ -1416,7 +1385,7 @@
   }
 
   const api = {
-    wantsHypercar, roleText, renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
+    renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
