@@ -189,21 +189,131 @@
     const L = RC.limitsFor(type);
     return (await fs.list(jp(name, 'In'))).filter((f) => re.test(f.path)).slice(0, L ? Math.min(L.maxAttach, RC.attachLimit(type)) : RC.attachLimit(type));
   }
+  // ---------- Byte berkas proyek ----------
+  async function readBytes(path) {
+    const r = await g().projRead({ path, b64: true });
+    if (!r || !r.exists || !r.content) return null;
+    const bin = atob(r.content);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return u8;
+  }
+  async function writeBytes(path, u8) {
+    const CH = 3 * 128 * 1024;
+    for (let off = 0; off < u8.length || off === 0; off += CH) {
+      const buf = u8.subarray(off, off + CH);
+      let b = '';
+      for (let i = 0; i < buf.length; i += 0x8000) b += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      await fs.writeB64(path, btoa(b), off > 0);
+    }
+  }
+    const sizeMB = (n) => Math.round(n / 104857.6) / 10;
+
+  // Zip yang dilampirkan ulang (checkpoint / zip tahap) tidak perlu membawa model: salinan tanpa public/model/* yang diunggah
+  async function lightZip(job, path) {
+    if (!job.assetSplit) return path;
+    try {
+      const u8 = await readBytes(path);
+      const res = u8 && RC.slimZip(u8, (n) => !RC.MODEL_BIN_RE.test(n), true);
+      if (!res) return path;
+      const out = jp(job.name, 'State/unggah/' + path.split('/').pop());
+      await writeBytes(out, res.data);
+      await logEv(job.name, 'zip-ringan', { zip: path.split('/').pop(), dariMB: sizeMB(u8.length), jadiMB: sizeMB(res.data.length), dibuang: res.dropped.length });
+      return out;
+    } catch (e) {
+      await logEv(job.name, 'zip-ringan-gagal', { msg: String((e && e.message) || e).slice(0, 120) });
+      return path;
+    }
+  }
+
+  // Model di In/ (file langsung atau di dalam zip) yang totalnya besar dipecah jadi beberapa tahap "Pasang model".
+  // File asli disimpan di Aset/ (dipakai tombol Ekstrak di Windows), sisa isi zip tetap di In/.
+  async function batchAssets(job) {
+    const name = job.name;
+    const zips = [], items = [];
+    let zipped = false;
+    for (const f of await fs.list(jp(name, 'In'))) {
+      if (RC.MODEL_FILE_RE.test(f.path)) { items.push({ name: f.path.split('/').pop(), size: f.size || 0, raw: f.path }); continue; }
+      if (!/\.zip$/i.test(f.path)) continue;
+      const u8 = await readBytes(jp(name, 'In/' + f.path));
+      const ents = u8 && RC.zipEntries(u8).filter((x) => !/\/$/.test(x.name));
+      if (!ents || !ents.length || ents.some((x) => /(^|\/)(plan\/progress\.json|package\.json)$/.test(x.name))) continue;   // checkpoint / proyek lama: utuh
+      const models = ents.filter((x) => RC.MODEL_FILE_RE.test(x.name) && (x.method === 0 || x.method === 8));
+      if (!models.length) continue;
+      zips.push({ path: f.path, u8, models, rest: ents.length - models.length });
+      for (const x of models) { items.push({ name: x.name.split('/').pop(), size: x.csize, zip: zips.length - 1, entry: x.name }); zipped = true; }
+    }
+    const total = items.reduce((s, x) => s + x.size, 0);
+    if (total <= RC.ASSET_BATCH_BYTES) return false;
+    const batches = RC.assetBatches(items);
+    const all = items.map((x) => x.name);
+    const steps = [];
+    job.assets = job.assets || [];
+    for (let k = 0; k < batches.length; k++) {
+      const dir = `Aset/bagian_${k + 1}`;
+      const paths = [];
+      for (const it of batches[k]) {
+        if (it.raw) {
+          await g().projMove({ from: jp(name, 'In/' + it.raw), to: jp(name, `${dir}/${it.name}`) });
+          paths.push(`${dir}/${it.name}`);
+          job.assets.push(`${dir}/${it.name}`);
+        }
+      }
+      for (let z = 0; z < zips.length; z++) {
+        const mine = new Set(batches[k].filter((x) => x.zip === z).map((x) => x.entry));
+        if (!mine.size) continue;
+        for (const x of zips[z].models.filter((m) => mine.has(m.name))) {
+          const own = `Aset/asli/${x.name.split('/').pop()}`;
+          await writeBytes(jp(name, own), await RC.zipRead(zips[z].u8, x));
+          job.assets.push(own);
+        }
+        const part = RC.slimZip(zips[z].u8, (n) => mine.has(n), true);
+        const out = `${dir}/model_${k + 1}${zips.length > 1 ? '_' + (z + 1) : ''}.zip`;
+        await writeBytes(jp(name, out), part ? part.data : zips[z].u8);
+        paths.push(out);
+      }
+      steps.push(Object.assign(RC.assetBatchStep(batches[k].map((x) => x.name), all, k, batches.length), { assetPaths: paths }));
+    }
+    // Zip asli dipindah ke Aset/sumber; yang bukan model dikemas ulang di In/
+    if (zipped) {
+      for (const z of zips) {
+        const rest = z.rest ? RC.slimZip(z.u8, (n) => !RC.MODEL_FILE_RE.test(n), true) : null;
+        await g().projMove({ from: jp(name, 'In/' + z.path), to: jp(name, 'Aset/sumber/' + z.path) });
+        if (rest) await writeBytes(jp(name, 'In/' + z.path), rest.data);
+      }
+    }
+    const old = job.steps || {};
+    const next = RC.addAssetBatches(job.plan, steps);
+    const state = {};
+    const at = job.plan.steps.findIndex((s) => s.gate) + 1;
+    next.steps.forEach((s, i) => {
+      const src = i < at ? i : i >= at + steps.length ? i - steps.length : -1;
+      state[s.id] = (src >= 0 && old[job.plan.steps[src].id]) || { status: 'pending', got: [] };
+    });
+    job.plan = next; job.steps = state; job.assetSplit = true;
+    await fs.write(jp(name, 'State/plan.json'), JSON.stringify(next, null, 1));
+    await writeProgress(job);
+    await logEv(name, 'aset-bagi', { model: all.length, totalMB: sizeMB(total), tahap: batches.map((b) => b.map((x) => x.name).join('+')) });
+    return true;
+  }
+
   async function attachmentsFor(job, cur) {
     // Permintaan rencana: zip dari pemilik proyek ikut dilampirkan supaya rencana dibuat berdasarkan isinya
     if (cur.kind === 'plan') return (await inZips(job.name, job.type)).map((f) => jp(job.name, 'In/' + f.path));
     if (cur.kind !== 'step') return [];
     if (ckptOf(job, cur.step)) {
-      const extra = cur.index > 0 ? (cur.step.assetPaths || []) : (await inZips(job.name, job.type)).map((f) => 'In/' + f.path);
-      return [jp(job.name, 'Out/' + CKPT)].concat(extra.map((p) => jp(job.name, p)));
+      const own = cur.step.assetPaths || [];
+      const extra = cur.index > 0 ? own : (await inZips(job.name, job.type)).map((f) => 'In/' + f.path).concat(own);
+      return [await lightZip(job, jp(job.name, 'Out/' + CKPT))].concat(extra.map((p) => jp(job.name, p)));
     }
     if (cur.index > 0) {
-      const prev = [jp(job.name, 'Out/' + job.plan.steps[cur.index - 1].zip)];
+      const prev = [await lightZip(job, jp(job.name, 'Out/' + job.plan.steps[cur.index - 1].zip))];
       // Tahap aset (form Claudex vid): file aset dari pemilik proyek ikut dilampirkan bersama zip hasil akhir
       if (cur.step && Array.isArray(cur.step.assetPaths)) for (const ap of cur.step.assetPaths) prev.push(jp(job.name, ap));
       return prev;
     }
     const ups = (await inZips(job.name, job.type)).map((f) => jp(job.name, 'In/' + f.path));
+    for (const ap of cur.step.assetPaths || []) ups.push(jp(job.name, ap));
     // Doc: brief ringkas ikut dilampirkan di tahap 1 supaya skill membacanya lewat baca_brief.py (tahap berikutnya: brief.md ada di dalam zip)
     if (job.type === 'doc' && (await fs.read(jp(job.name, 'In/brief.md')))) ups.push(jp(job.name, 'In/brief.md'));
     return ups;
@@ -263,7 +373,7 @@
   }
   // Satu-satunya tempat prompt tahap disusun: dipakai promptFor (JS) dan chainSpecFor (prompt untuk native), supaya keduanya tidak bisa berbeda
   function stepPromptText(job, step, index, progress, inFiles, brief) {
-    return RC.buildStepPrompt({
+    return (job.assetSplit ? RC.MODEL_SKIP_NOTE + '\n\n' : '') + RC.buildStepPrompt({
       plan: job.plan, step, index, inFiles, type: job.type, saver: !limitsOf(job),
       // percobaan ke-2 dan ke-3 sebuah tahap: sertakan petunjuk cari penyebab (tahap yang belum pernah gagal: kosong)
       hint: [hintFor(job), RC.retryHint((job.tries && job.tries[step.id]) || 0, MAX_TRIES, job.tryWhy && job.tryWhy[step.id])].filter(Boolean).join('\n'),
@@ -402,6 +512,11 @@
       }
       job.shiroV3 = true;
     }
+    // Model besar di In/ dibagi per tahap, sekali saja, selama belum ada tahap kode yang selesai
+    if (job.type === 'shiro' && job.plan && !job.assetBatched && !job.plan.steps.some((s) => !s.gate && ((job.steps || {})[s.id] || {}).status === 'done') && !job.ckpt) {
+      try { await batchAssets(job); job.assetBatched = true; await saveJob(job); }
+      catch (e) { await logEv(name, 'aset-bagi-gagal', { msg: String((e && e.message) || e).slice(0, 160) }); }
+    }
     job.status = 'running'; job.error = ''; job.waitUntil = 0;
     await saveJob(job);
     await logEv(name, 'start', { pool: job.pool.length });
@@ -467,6 +582,15 @@
       await logEv(name, 'send', cur.kind === 'step'
         ? { tag, tahap: `${cur.index + 1}/${job.plan.steps.length}`, judul: cur.step.title, chat: (job.sessions || 0) + 1, skill: isShiroStep(job, cur.step) ? `${(ckptOf(job, cur.step) || {}).done != null ? ckptOf(job, cur.step).done : (job.skillDone || 0)} selesai` : undefined, account: a.name, chars: prompt.length, attach: uploads.length }
         : { tag, account: a.name, chars: prompt.length, attach: uploads.length });
+      if (uploads.length) {
+        const files = [];
+        for (const u of uploads) {
+          const i = u.lastIndexOf('/');
+          const hit = (await fs.list(u.slice(0, i))).find((f) => f.path === u.slice(i + 1));
+          files.push({ file: u.slice(i + 1), mb: hit && hit.size != null ? sizeMB(hit.size) : '?' });
+        }
+        await logEv(name, 'lampiran', { tag, files });
+      }
       renderList();
 
       let res;
@@ -475,7 +599,7 @@
       try { chain = await chainSpecFor(job, cur, a); } catch (_) { chain = null; }
       try {
         res = await G.bait({
-          accountId: a.id, url: CLAUDE_URL, mode: 'work', command: prompt, uploads,
+          accountId: a.id, url: CLAUDE_URL, mode: 'work', command: prompt, uploads, project: name,
           expect: cur.kind === 'step' ? (isShiroStep(job, cur.step) ? 'shiro' : cur.step.zip) : '', timeoutMs: cur.kind === 'step' ? (isShiroStep(job, cur.step) ? RC.SHIRO_SESSION_MS : STEP_TIMEOUT) : PLAN_TIMEOUT,
           ...(chain ? { chain } : {}),
         });
@@ -607,7 +731,7 @@
     if (text) { await fs.write(jp(name, `State/raw/${tag}-${job.seq}.md`), text); job.raw.push(`State/raw/${tag}-${job.seq}.md`); }
     if (res.data) { await fs.write(jp(name, `State/raw/${tag}-${job.seq}.json`), res.data); job.raw.push(`State/raw/${tag}-${job.seq}.json`); }
     while (job.raw.length > RAW_KEEP * 2) await fs.del(jp(name, job.raw.shift())).catch(() => {});
-    await logEv(name, 'result', { tag, judul: cur.kind === 'step' ? cur.step.title : undefined, account: a.name, ms: res.ms || 0, lagMulai: res.lagStart, lagHasil: res.lagEnd, state, sent: !!res.sent, chars: text.length, dl: (res.downloads || []).length, timedOut: !!res.timedOut, why, cards: String(res.cards || '').slice(0, 300), diag: String(res.diag || '').slice(0, 1400) });
+    await logEv(name, 'result', { tag, judul: cur.kind === 'step' ? cur.step.title : undefined, account: a.name, ms: res.ms || 0, lagMulai: res.lagStart, lagHasil: res.lagEnd, state, sent: !!res.sent, unggahDetik: res.upSec || 0, chars: text.length, dl: (res.downloads || []).length, timedOut: !!res.timedOut, why, cards: String(res.cards || '').slice(0, 300), diag: String(res.diag || '').slice(0, 1400) });
 
     if (state === 'loggedout') {
       skip.add(a.id);
@@ -930,8 +1054,23 @@
       if (files.length > ASSET_MAX_FILES) { toast(`Maksimal ${ASSET_MAX_FILES} file per kiriman.`, 6000); return false; }
       const send = await stashAssets(job, files, 'awal');
       const at = job.plan.steps.findIndex((s) => s.gate) + 1;
-      const step = Object.assign(RC.installStep(send.map((p) => p.split('/').pop()), o.missing, o.note), { assetPaths: send });
-      const steps = job.plan.steps.slice(0, at).concat(step, job.plan.steps.slice(at));
+      const sized = [];
+      for (const p of send) {
+        const i = p.lastIndexOf('/');
+        const hit = (await fs.list(jp(name, p.slice(0, i)))).find((f) => f.path === p.slice(i + 1));
+        sized.push({ name: p.slice(i + 1), size: (hit && hit.size) || 0, path: p });
+      }
+      const models = sized.filter((x) => RC.MODEL_FILE_RE.test(x.name));
+      let batches = [];
+      let rest = send;
+      if (models.reduce((s, x) => s + x.size, 0) > RC.ASSET_BATCH_BYTES) {
+        const groups = RC.assetBatches(models);
+        batches = groups.map((b, k) => Object.assign(RC.assetBatchStep(b.map((x) => x.name), models.map((x) => x.name), k, groups.length), { assetPaths: b.map((x) => x.path) }));
+        rest = send.filter((p) => !models.some((m) => m.path === p));
+        job.assetSplit = true;
+      }
+      const step = Object.assign(RC.installStep(rest.map((p) => p.split('/').pop()), o.missing, o.note), { assetPaths: rest });
+      const steps = job.plan.steps.slice(0, at).concat(batches, rest.length || !batches.length ? [step] : [], job.plan.steps.slice(at));
       // Tahap terakhir juga butuh narasi dan subtitle (file kecil) untuk pemeriksaan sinkronisasi
       const small = send.filter((p) => /\.(mp3|wav|m4a|ogg|srt|vtt)$/i.test(p));
       if (small.length && steps.length - 1 > at) steps[steps.length - 1] = Object.assign({}, steps[steps.length - 1], { assetPaths: small });
