@@ -74,10 +74,10 @@
       catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
       last = res;
       const v = RC.skillVerdict(res);
-      if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, { cards: ((res.cards || '') + (v.kind === 'fail' && absentSnap ? ' || daftar Plugins (skill tidak ketemu di sana): ' + absentSnap : '')).slice(0, 700) });
+      if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, { cards: ((v.kind === 'fail' && absentSnap ? 'DAFTAR PLUGINS (skill tidak ketemu di sana): ' + absentSnap + ' || ' : '') + (res.cards || '')).slice(0, 900) });
     }
     const v = RC.skillVerdict(last || {});
-    return Object.assign({ ok: false }, v, { cards: (((last && last.cards) || '') + (absentSnap ? ' || daftar Plugins: ' + absentSnap : '')).slice(0, 700) });
+    return Object.assign({ ok: false }, v, { cards: ((absentSnap ? 'DAFTAR PLUGINS: ' + absentSnap + ' || ' : '') + ((last && last.cards) || '')).slice(0, 900) });
   }
 
   function open() {
@@ -176,7 +176,7 @@
           const r = await installOne(a, chosen, skillName);
           lines[lines.length - 1] = `(${i + 1}/${list.length}) ${shortName(a.name)}: ${r.label}${ver && r.ok ? ' v' + ver : ''}${r.detail ? ' · ' + r.detail : ''}`;
           if (r.ok) { okSet.add(a.id); noteInstall(skillName, a.name, ver, chosen.name); }
-          if (!r.ok && r.cards) lines.push('   ' + String(r.cards).slice(0, 700));
+          if (!r.ok && r.cards) lines.push('   ' + String(r.cards).slice(0, 900));
           show();
           if (r.kind === 'busy') { lines.push('Sesi tersembunyi sedang dipakai. Berhenti.'); break; }
         }
