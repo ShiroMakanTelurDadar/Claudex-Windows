@@ -382,6 +382,7 @@ public class MainActivity extends BridgeActivity {
             GeckoActivity.sNextUploads = ups;
             GeckoActivity.sNextExpect = call.getString("expect", "");
             GeckoActivity.sProjRoot = projRoot();
+            GeckoActivity.sNextProject = call.getString("project", "");
             // mode "continue": kirim Continue / command ke chat akun di sesi tersembunyi (tanpa membuka browser)
             // mode "work"    : (estafet) chat baru, kirim prompt langkah, tunggu sampai selesai / limit. Hasil: teks akhir, salinan parsial, data percakapan
             // mode "dump"    : buka chat (url), ambil data percakapan lewat API internal claude.ai, tanpa mengirim apa pun
@@ -1072,6 +1073,7 @@ public class MainActivity extends BridgeActivity {
 
         private void startCollect(final JSObject res) {
             GeckoActivity.sNextUploads = new ArrayList<String>();
+            GeckoActivity.sNextProject = "";
             GeckoActivity.sNextExpect = curZip;
             GeckoActivity.sProjRoot = root;
             GeckoActivity.runBait(ctx, accountId, res.optString("url", ""), "collect", "", 120000, new CheckCallback() {
@@ -1263,6 +1265,7 @@ public class MainActivity extends BridgeActivity {
             GeckoActivity.sNextUploads = ups;
             GeckoActivity.sNextExpect = nzip;
             GeckoActivity.sProjRoot = root;
+            GeckoActivity.sNextProject = project;
             curId = nid;
             curZip = nzip;
             collectTried = false;
@@ -2654,6 +2657,37 @@ public class MainActivity extends BridgeActivity {
         static volatile ArrayList<String> sNextUploads = new ArrayList<>();
         static volatile String sNextExpect = "";
         static volatile File sProjRoot = null;
+        static volatile String sNextProject = "";
+        // Waktu unggah lampiran tidak dihitung ke batas sesi (paling lama UPLOAD_MAX_MS)
+        private static final long UPLOAD_MAX_MS = 60L * 60L * 1000L;
+        private static volatile long sUpStart = 0;
+        private static volatile long sUpTotal = 0;
+        private static volatile String sLogProject = "";
+
+        private static long uploadMs() {
+            long st = sUpStart;
+            return Math.min(UPLOAD_MAX_MS, sUpTotal + (st > 0 ? SystemClock.uptimeMillis() - st : 0));
+        }
+
+        // Kejadian dari halaman (unggah, kirim, balasan) langsung ditulis ke log proyek supaya terlihat saat masih berjalan
+        private static void projLog(JSONObject msg) {
+            String p = sLogProject;
+            File root = sProjRoot;
+            if (root == null || p.isEmpty() || p.contains("/") || p.contains("..")) return;
+            try {
+                File dir = new File(new File(root, p), "State");
+                if (!dir.isDirectory()) return;
+                JSONObject o = msg.optJSONObject("data");
+                if (o == null) o = new JSONObject();
+                String ev = msg.optString("ev", "");
+                o.put("t", System.currentTimeMillis());
+                o.put("ev", ev.length() > 30 ? ev.substring(0, 30) : ev);
+                try (java.io.FileOutputStream os = new java.io.FileOutputStream(new File(dir, "log.jsonl"), true)) {
+                    os.write((o.toString() + "\n").getBytes("UTF-8"));
+                }
+            } catch (Exception ignored) {
+            }
+        }
         private static volatile ArrayList<File> sUploadFiles = new ArrayList<>();
         private static volatile String sBaitExpect = "";
         private static boolean sBaitSent = false;
@@ -3018,7 +3052,20 @@ public class MainActivity extends BridgeActivity {
                                 String type = msg.optString("type", "pageState");
                                 if (!"hb".equals(type)) sLastMsgAt = SystemClock.uptimeMillis();   // detak jantung bukan kemajuan
                                 count(type);
-                                if ("phase".equals(type)) {
+                                if ("upload".equals(type)) {
+                                    long nowUp = SystemClock.uptimeMillis();
+                                    if (msg.optBoolean("on")) {
+                                        if (sUpStart == 0) sUpStart = nowUp;
+                                    } else if (sUpStart > 0) {
+                                        sUpTotal += nowUp - sUpStart;
+                                        sUpStart = 0;
+                                    }
+                                } else if ("log".equals(type)) {
+                                    if (sCheckAccountId != null) {
+                                        trail(msg.optString("ev", ""));
+                                        projLog(msg);
+                                    }
+                                } else if ("phase".equals(type)) {
                                     sPhase = msg.optString("p", "");
                                     sPhaseAt = SystemClock.uptimeMillis();
                                     trail("f:" + sPhase);
@@ -3030,7 +3077,7 @@ public class MainActivity extends BridgeActivity {
                                 } else if (!"loginHelp".equals(type) && !"answerCheck".equals(type) && !"getUpload".equals(type) && !"getNote".equals(type) && !"workPartial".equals(type) && !"pageState".equals(type)) {
                                     trail(type);
                                 }
-                                if ("phase".equals(type) || "hb".equals(type)) {
+                                if ("phase".equals(type) || "hb".equals(type) || "upload".equals(type) || "log".equals(type) || "ping".equals(type)) {
                                     // hanya dicatat
                                 } else if ("loginHelp".equals(type)) {
                                     // Email akun untuk isi otomatis di halaman login. Kosong saat pengecekan latar belakang,
@@ -3378,7 +3425,10 @@ public class MainActivity extends BridgeActivity {
                         return;
                     }
                     sCheckRunning = true;
-                    sRunDeadline = System.currentTimeMillis() + timeoutMs + 120000L;
+                    sRunDeadline = System.currentTimeMillis() + timeoutMs + 120000L + UPLOAD_MAX_MS;
+                    sUpStart = 0;
+                    sUpTotal = 0;
+                    sLogProject = sNextProject == null ? "" : sNextProject;
                     killStale();
                     sCancel = false;
                     resetCheck();
@@ -3428,7 +3478,8 @@ public class MainActivity extends BridgeActivity {
                             long now = SystemClock.uptimeMillis();
                             long base = sReadyAt > 0 ? sReadyAt : start;
                             boolean silent = sBaitMode != null && !sBaitMode.isEmpty() && now - Math.max(base, sLastMsgAt) > 240000L;
-                            boolean expired = silent || now - base > timeoutMs || now - start > timeoutMs + 25000L;
+                            long up = uploadMs();
+                            boolean expired = silent || now - base - up > timeoutMs || now - start - up > timeoutMs + 25000L;
                             boolean done;
                             synchronized (GeckoActivity.class) {
                                 done = sBaitDone;
@@ -3477,6 +3528,7 @@ public class MainActivity extends BridgeActivity {
                                 }
                                 r.put("diag", buildDiag());
                                 r.put("view", sViewKind);
+                                r.put("upSec", uploadMs() / 1000);
                                 detachHidden();
                                 try {
                                     s.close();
