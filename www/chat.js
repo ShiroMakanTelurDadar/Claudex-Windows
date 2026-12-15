@@ -679,7 +679,7 @@
     const mark = `${curName}|${raw.length}|${job && job.status}|${job && job.error}`;
     if (!force && mark === logMark) return;
     logMark = mark;
-    const rows = raw.split('\n').filter(Boolean).slice(-40).map((l) => {
+    const rows = raw.split('\n').filter(Boolean).slice(-120).map((l) => {
       try {
         const o = JSON.parse(l);
         const { t: at, ev, ...rest } = o;
@@ -718,6 +718,8 @@
     if (listPage && listPage.classList.contains('show')) renderProjects();
   }
   window.addEventListener('relaychange', onJobsChange);
+  // Selama proyek berjalan, kejadian unggah ditulis langsung oleh aplikasi: segarkan log berkala
+  setInterval(() => { if (page && page.classList.contains('show') && running()) refreshLog(); }, 5000);
 
   // ---------- Daftar proyek ----------
   function projCard(j) {
