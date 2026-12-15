@@ -1073,7 +1073,7 @@
     }
 
     phase('skill:tunggu');
-    const end = Date.now() + 90000;
+    const end = Date.now() + 150000;   // unggahan besar kadang lama (toast "Uploading...")
     let sawDialog = false, clicked = 0, errTxt = '';
     while (Date.now() < end) {
       await sleep(1000);
@@ -1100,7 +1100,7 @@
       const alertsNow = [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [class*="toast" i]')].filter(vis).map(txt).join(' ').slice(0, 160);
       const dlgNow = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter(vis).map(txt).join(' ').slice(0, 160);
       const mainNow = String(((document.querySelector('main') || document.body) || {}).innerText || '').replace(/\s+/g, ' ').slice(0, 300);
-      return { outcome: 'fail', text: 'why:skill-timeout ' + where() + ` dropped=${dropped ? 1 : 0} input=${input ? 1 : 0} diterima=${fileShown() ? 1 : 0} klik=${clicked}`, cards: `toast: ${alertsNow || '-'} | dialog: ${dlgNow || '-'} | halaman: ${mainNow} | ` + diag() };
+      return { outcome: 'fail', text: 'why:skill-timeout ' + where() + ` dropped=${dropped ? 1 : 0} input=${input ? 1 : 0} diterima=${fileShown() ? 1 : 0} klik=${clicked}`, cards: `toast: ${alertsNow.slice(0, 90) || '-'} | dialog: ${dlgNow.slice(0, 90) || '-'}` };
     }
   }
 
@@ -1193,7 +1193,7 @@
     const pageLen = () => ((document.body && document.body.innerText) || '').length;
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
     const diag = () => 'tombol: ' + clickables().map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
-    const listSnap = () => { const m = document.querySelector('main') || document.body; return 'teks halaman: ' + String((m && m.innerText) || '').replace(/\s+/g, ' ').slice(0, 420); };
+    const listSnap = () => { const m = document.querySelector('main') || document.body; return 'teks halaman: ' + String((m && m.innerText) || '').replace(/\s+/g, ' ').slice(0, 520); };
     const newVerItem = () => [...document.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div, span')]
       .filter((e) => vis(e) && NEWVER_RE.test(txt(e)) && txt(e).length < 60 && ![...e.children].some((c) => NEWVER_RE.test(txt(c))))[0];
     const clickIt = (e) => { try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
@@ -1250,12 +1250,21 @@
     if (isLoggedOut()) return { stop: { outcome: 'loggedout', text: '' } };
     if (isChallenge()) return { stop: { outcome: 'fail', text: 'why:challenge ' + where() } };
     await sleep(3000);   // daftar plugin dimuat belakangan
-    if (!titles().length) {   // daftar awal hanya memuat sebagian: buka "Show all", lalu tab Skills
-      const sa = clickables().find((x) => /^(show all|lihat semua)\b/i.test(lbl(x)));
-      if (sa) { try { sa.click(); } catch (_) {} await sleep(2500); }
+    // "Your plugins" hanya menampilkan sebagian dan baris terakhir terpotong (tidak ada titik tiga): SELALU tekan Show all dulu, sebelum mencari skill
+    let showClicked = false;
+    { const sa0 = clickables().find((x) => /^(show all|lihat semua)\b/i.test(lbl(x)));
+      if (sa0) { try { sa0.click(); showClicked = true; } catch (_) {} await sleep(3000); await waitFor(() => pageLen() > 300, 10000, 400); } }
+    await waitFor(() => titles().length > 0, 9000, 400);
+    for (let k = 0; k < 3 && !titles().length; k++) {   // belum ketemu: Show all (bila belum), tab Skills, scroll ke bawah
+      const sa = showClicked ? null : clickables().find((x) => /^(show all|lihat semua)\b/i.test(lbl(x)));
+      if (sa) { try { sa.click(); showClicked = true; } catch (_) {} await sleep(2500); }
       if (!titles().length) {
         const tab = clickables().find((x) => /^skills?$/i.test(lbl(x)));
         if (tab) { try { tab.click(); } catch (_) {} await sleep(2000); }
+      }
+      if (!titles().length) {
+        try { const m = document.querySelector('main') || document.scrollingElement; if (m) m.scrollTop = m.scrollHeight; window.scrollTo(0, document.body.scrollHeight); } catch (_) {}
+        await waitFor(() => titles().length > 0, 3000, 400);
       }
     }
     const ts = titles();
