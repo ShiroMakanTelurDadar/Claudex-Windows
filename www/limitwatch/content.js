@@ -172,9 +172,9 @@
     }
   }
 
-  // Batas tunggu lampiran: 20 menit untuk SEMUA lampiran terpasang dan selesai diunggah (unggahan besar / jaringan lambat).
-  const ATTACH_WAIT_MS = 20 * 60 * 1000;   // batas satu tunggu lampiran (tombol kirim, kartu, progres unggah)
-  const ATTACH_TOTAL_MS = 30 * 60 * 1000;  // batas SEMUA pemasangan lampiran (semua gelombang). Hanya batas gagal: begitu siap langsung lanjut.
+  // Batas tunggu lampiran: 60 menit untuk SEMUA lampiran terpasang dan selesai diunggah (unggahan besar / jaringan lambat).
+  const ATTACH_WAIT_MS = 60 * 60 * 1000;   // batas satu tunggu lampiran (tombol kirim, kartu, progres unggah)
+  const ATTACH_TOTAL_MS = 60 * 60 * 1000;  // batas SEMUA pemasangan lampiran (semua gelombang). Hanya batas gagal: begitu siap langsung lanjut.
   async function waitFor(fn, ms, step = 200) {
     const end = Date.now() + ms;
     let lastPing = 0;
@@ -186,6 +186,56 @@
       if (ms > 60000 && Date.now() - lastPing > 30000) { lastPing = Date.now(); send({ type: 'ping' }); }
       await sleep(step);
     }
+  }
+
+  // ---------- Status mengunggah ----------
+  // claude.ai menulis "Uploading..." di kartu lampiran dan "Uploading 8s" di bawah pesan yang sudah dikirim. Selama itu chat BELUM
+  // terbentuk di server: jangan dianggap gagal, dan aplikasi tidak menghitung waktunya ke batas sesi (pesan 'upload').
+  const UPLOAD_MAX_MS = 60 * 60 * 1000;
+  const UPLOAD_TEXT_RE = /^(uploading|mengunggah|sedang mengunggah)( files?| attachments?| lampiran)?\s*(\.{2,}|…)?\s*(\d+\s*(h|j|m|s|d|mnt)\s*)*$/i;
+  const UPLOAD_SKIP = '[contenteditable="true"], textarea, [data-testid="user-message"], [class*="font-claude-message"], [class*="font-claude-response"]';
+  function uploadingText() {
+    for (const e of document.querySelectorAll('div, span, p')) {
+      if (e.childElementCount > 2) continue;
+      const t = (e.textContent || '').trim();
+      if (!t || t.length > 40 || !UPLOAD_TEXT_RE.test(t) || !vis(e) || e.closest(UPLOAD_SKIP)) continue;
+      return t;
+    }
+    return '';
+  }
+  const isUploading = () => uploadingText() || (document.querySelector('[data-testid*="upload" i][data-state="loading"]') ? 'loading' : '');
+  const attachIdle = () => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]') && !uploadingText();
+  const logUp = (ev, data) => { send({ type: 'log', ev, data: data || {} }); };
+  let UP = null;   // sesi unggah yang sedang dihitung: { t0, stage, n, timer }
+  const upSecs = () => Math.round((Date.now() - UP.t0) / 1000);
+  function uploadBegin(stage) {
+    if (UP) return;
+    UP = { t0: Date.now(), stage, n: 0 };
+    send({ type: 'upload', on: true });
+    logUp('unggah-mulai', { tahap: stage });
+    UP.timer = setInterval(() => {
+      send({ type: 'upload', on: true });
+      if (++UP.n % 3 === 0) logUp('unggah-jalan', { tahap: UP.stage, detik: upSecs(), status: uploadingText() || 'memproses lampiran' });
+    }, 10000);
+  }
+  function uploadEnd(hasil) {
+    if (!UP) return;
+    clearInterval(UP.timer);
+    send({ type: 'upload', on: false });
+    logUp('unggah-selesai', { tahap: UP.stage, detik: upSecs(), hasil: hasil || 'selesai' });
+    UP = null;
+  }
+  async function waitUploadDone(stage) {
+    if (!isUploading()) return true;
+    uploadBegin(stage);
+    const end = Date.now() + UPLOAD_MAX_MS;
+    let quiet = 0;   // harus hilang dua kali berturut-turut: teksnya bisa berkedip saat halaman digambar ulang
+    while (quiet < 2 && Date.now() < end) {
+      await sleep(1000);
+      quiet = isUploading() ? 0 : quiet + 1;
+    }
+    uploadEnd(quiet >= 2 ? 'selesai' : 'lebih dari 60 menit');
+    return quiet >= 2;
   }
 
   // Isi kolom chat lalu kirim. Hasil: kode kegagalan ('' = terkirim).
@@ -293,6 +343,9 @@
       // Dengan lampiran, tombol kirim bisa hilang / nonaktif beberapa detik selama lampiran diproses: jangan menganggap "tidak ada" sebelum 45 detik
       let b = await waitFor(() => sendBtn() || (!sendBtnAny() && Date.now() - t0 > (hasAttach ? ATTACH_WAIT_MS : 6000) ? 'none' : null), attempt === 0 ? (hasAttach ? ATTACH_WAIT_MS : 4000) : (hasAttach ? ATTACH_WAIT_MS : 10000), 200);
       if (b === 'none') b = null;
+      // Tombol kirim bisa sudah menyala walau lampiran masih "Uploading...": tunggu unggahan tuntas dulu
+      if (hasAttach && !(await waitUploadDone('sebelum-kirim'))) return 'upload-too-slow';
+      b = sendBtn() || b;
       phase('kirim:klik' + (attempt ? '#' + (attempt + 1) : ''));
       if (b) click(b); else pressEnter();
       phase('kirim:tunggu-terkirim');
@@ -681,6 +734,7 @@
       if (batch.some((f) => /^image\//.test(f.type))) hasImgAll = true;
       const err = await (async () => {
     phase('unggah:pasang');
+    for (const f of batch) logUp('unggah-file', { file: f.name, mb: Math.round(f.size / 104857.6) / 10 });
     const dt = new DataTransfer();
     for (const f of batch) dt.items.add(f);
     // Semua file harus tampil sebagai kartu lampiran (awalan nama, karena nama panjang bisa dipotong di tampilan)
@@ -729,7 +783,7 @@
     }
     if (!shown) return fileInput() ? 'upload-not-shown' : 'no-file-input';
     phase('unggah:gelombang-' + (Math.floor(bi / WAVE) + 1));
-    await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), attLeft(ATTACH_WAIT_MS), 500);   // gelombang ini selesai diunggah dulu
+    await waitFor(attachIdle, attLeft(ATTACH_WAIT_MS), 500);   // gelombang ini selesai diunggah dulu
     await sleep(hasImg ? 700 : 400);
       return '';
       })();
@@ -738,7 +792,7 @@
     const hasImg = hasImgAll;
     // Kartu lampiran tampil: beri waktu selesai mengunggah
     phase('unggah:tunggu-kartu');
-    await waitFor(() => !document.querySelector('[role="progressbar"], [data-testid*="upload" i][data-state="loading"]'), attLeft(ATTACH_WAIT_MS), 500);
+    await waitFor(attachIdle, attLeft(ATTACH_WAIT_MS), 500);
     await sleep(hasImg ? 700 : 300);   // gambar tampil sebagai thumbnail tanpa teks nama; tombol kirim yang menunggu lampiran selesai diurus typeAndSend
     return '';
   }
@@ -918,7 +972,8 @@
     let dirty = true;
     const mo = new MutationObserver(() => { dirty = true; });
     mo.observe(document.body, { childList: true, subtree: true, characterData: true });
-    const started = Date.now();
+    let started = Date.now();
+    let chatLogged = false;
     let lastSent = '';
     let lastSentAt = 0;
     let idleSince = 0;
@@ -931,6 +986,17 @@
     try {
       for (;;) {
         await sleep(600);
+        // Pesan terkirim tetapi lampiran masih diunggah ("Uploading 8s"): semua hitungan diam / gagal ditunda
+        if (isUploading() && !limitText() && !isLoggedOut()) {
+          uploadBegin('sesudah-kirim');
+          if (Date.now() - UP.t0 > UPLOAD_MAX_MS) { uploadEnd('lebih dari 60 menit'); return { outcome: 'fail', text: 'why:upload-too-slow ' + where() }; }
+          phase('unggah:menunggu');
+          started = lastChange = Date.now();
+          idleSince = 0;
+          continue;
+        }
+        if (UP) { uploadEnd(); phase('kerja'); }
+        if (!chatLogged && /^\/chat\//.test(location.pathname)) { chatLogged = true; logUp('chat-terbentuk', { url: location.href }); }
         if (Date.now() - lastPing > 15000) { lastPing = Date.now(); send({ type: 'ping' }); }   // jantung: aplikasi tahu halaman masih hidup
         if (Date.now() - lastLenAt > 5000) {
           lastLenAt = Date.now();
@@ -948,6 +1014,7 @@
         if (isLoggedOut()) return { outcome: 'loggedout', text: '' };
         if (isChallenge()) return { outcome: 'fail', text: 'why:challenge ' + where() };
         const md = replyMarkdown(busy);
+        if (md && !everMd) logUp('balasan-mulai', { detik: Math.round((Date.now() - started) / 1000) });
         if (md) everMd = true;
         if (md && md !== lastSent && (dirty || Date.now() - lastSentAt > 5000) && Date.now() - lastSentAt > 2500) { await push(md); lastChange = Date.now(); }
         dirty = false;
@@ -1368,14 +1435,21 @@
         phase('siap');
         lap('siap');
         let upErr = '';
-        if (Array.isArray(help.uploads) && help.uploads.length) { upErr = await attachUploads(help.uploads); lap('unggah'); }
+        if (Array.isArray(help.uploads) && help.uploads.length) {
+          uploadBegin('pasang lampiran');
+          upErr = await attachUploads(help.uploads);
+          uploadEnd(upErr ? 'gagal: ' + upErr : 'terpasang');
+          lap('unggah');
+        }
         const err = upErr ? 'attach-' + upErr : await typeAndSend(help.baitCmd || '', Array.isArray(help.uploads) && help.uploads.length > 0);
         if (!upErr) lap('kirim');
         let gotZip = false;
         if (err) res = limitText() ? { outcome: 'limit', text: limitText() } : { outcome: 'fail', text: `why:${err} ${where()}` };
         else {
           sent = true;
+          logUp('terkirim', { karakter: (help.baitCmd || '').length, lampiran: (help.uploads || []).length });
           res = await watchWork();
+          uploadEnd('sesi selesai');
           lap('kerja');
           if (/^why:no-start/.test(res.text || '')) sent = false;   // chat tidak pernah terbentuk: aplikasi mengirim ulang tanpa menghitung percobaan tahap
           if (help.expect === 'shiro' && res.outcome !== 'loggedout') {
