@@ -451,7 +451,7 @@
     { const j0 = await loadJob(name); if (j0 && !j0.plan && j0.type === 'doc' && j0.form && j0.form.mode === 'format' && !(await inZips(name, 'doc')).length) { toast('Lampirkan file .docx yang mau disesuaikan formatnya lewat Input file dulu.', 6000); return; } }
     { const j0 = await loadJob(name); if (j0 && !j0.plan) { const b0 = await fs.read(jp(name, 'In/brief.md')); if (!b0 || b0.trim().length < 20) { toast('Tulis brief proyek di kolom chat dulu (minimal 20 karakter).', 6000); return; } } }
     if (typeof checking !== 'undefined' && (checking || (typeof resumeBusy !== 'undefined' && resumeBusy))) { toast('Tunggu pengecekan akun selesai dulu.'); return; }
-    { const j0 = await loadJob(name); if (j0 && j0.status === 'waiting_assets' && gateWaiting(j0)) { toast('Isi form Asset Video lalu ketuk ➤, atau ketuk "Lanjut tanpa aset".', 6000); return; } }
+    { const j0 = await loadJob(name); if (j0 && j0.status === 'waiting_assets' && gateWaiting(j0)) { toast('Isi form Input Model lalu ketuk ➤, atau ketuk "Lanjut tanpa aset".', 6000); return; } }
     const run = { name, cancel: false };
     running = run;
     checking = true;   // cegah cek otomatis memakai sesi tersembunyi selama job (satu sesi GeckoView hidup sekali)
@@ -527,7 +527,7 @@
       if (gateWaiting(job)) {
         job.status = 'waiting_assets'; job.error = ''; await saveJob(job);
         await logEv(name, 'wait-assets');
-        await notifyNow(`Proyek "${name}" menunggu aset`, 'Naskah dan narasi sudah jadi. Isi form Asset Video, lalu kirim.', name);
+        await notifyNow(`Proyek "${name}" menunggu aset`, 'Naskah dan narasi sudah jadi. Isi form Input Model, lalu kirim.', name);
         return;
       }
       let cur = curStep(job);
