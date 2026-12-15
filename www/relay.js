@@ -388,6 +388,20 @@
         await logEv(name, 'plan', { steps: plan.steps.length });
       }
     }
+    // v1.35: tahap besar "Bangun video sampai zip final" dipecah jadi tahap kecil (satu chat pendek per tahap, seperti Claudex Doc)
+    if (job.type === 'shiro' && job.plan && !job.shiroV3) {
+      const p3 = RC.shiroSplitBuild(job.plan, job.steps || {});
+      if (p3) {
+        const old = job.steps || {};
+        job.steps = {};
+        for (const s of p3.steps) job.steps[s.id] = old[s.id] && old[s.id].status === 'done' ? old[s.id] : { status: 'pending', got: [] };
+        job.plan = p3; job.split = null; job.tries = {}; job.stageFails = {}; job.idle = 0; job.sessions = 0;
+        await fs.write(jp(name, 'State/plan.json'), JSON.stringify(p3, null, 1));
+        await writeProgress(job);
+        await logEv(name, 'plan-split', { steps: p3.steps.length });
+      }
+      job.shiroV3 = true;
+    }
     job.status = 'running'; job.error = ''; job.waitUntil = 0;
     await saveJob(job);
     await logEv(name, 'start', { pool: job.pool.length });
@@ -450,7 +464,9 @@
       job.lastAccount = a.name; job.status = 'running'; job.current = tag;
       await saveJob(job);
       keepOn(true, `Mengerjakan ${tag} · ${shortName(a.name)}`);
-      await logEv(name, 'send', { tag, account: a.name, chars: prompt.length, attach: uploads.length });
+      await logEv(name, 'send', cur.kind === 'step'
+        ? { tag, tahap: `${cur.index + 1}/${job.plan.steps.length}`, judul: cur.step.title, chat: (job.sessions || 0) + 1, skill: isShiroStep(job, cur.step) ? `${(ckptOf(job, cur.step) || {}).done != null ? ckptOf(job, cur.step).done : (job.skillDone || 0)} selesai` : undefined, account: a.name, chars: prompt.length, attach: uploads.length }
+        : { tag, account: a.name, chars: prompt.length, attach: uploads.length });
       renderList();
 
       let res;
@@ -591,7 +607,7 @@
     if (text) { await fs.write(jp(name, `State/raw/${tag}-${job.seq}.md`), text); job.raw.push(`State/raw/${tag}-${job.seq}.md`); }
     if (res.data) { await fs.write(jp(name, `State/raw/${tag}-${job.seq}.json`), res.data); job.raw.push(`State/raw/${tag}-${job.seq}.json`); }
     while (job.raw.length > RAW_KEEP * 2) await fs.del(jp(name, job.raw.shift())).catch(() => {});
-    await logEv(name, 'result', { tag, account: a.name, ms: res.ms || 0, lagMulai: res.lagStart, lagHasil: res.lagEnd, state, sent: !!res.sent, chars: text.length, dl: (res.downloads || []).length, timedOut: !!res.timedOut, why, cards: String(res.cards || '').slice(0, 300), diag: String(res.diag || '').slice(0, 1400) });
+    await logEv(name, 'result', { tag, judul: cur.kind === 'step' ? cur.step.title : undefined, account: a.name, ms: res.ms || 0, lagMulai: res.lagStart, lagHasil: res.lagEnd, state, sent: !!res.sent, chars: text.length, dl: (res.downloads || []).length, timedOut: !!res.timedOut, why, cards: String(res.cards || '').slice(0, 300), diag: String(res.diag || '').slice(0, 1400) });
 
     if (state === 'loggedout') {
       skip.add(a.id);
