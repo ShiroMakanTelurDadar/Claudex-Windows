@@ -20,6 +20,17 @@ Tidak perlu secret apa pun. Tidak ada tanda tangan kode, jadi saat instal pertam
 - Repo harus **publik**. Release repo privat tidak bisa dibaca aplikasi tanpa token.
 - Karena installer tidak ditandatangani, siapa pun yang bisa push ke repo ini bisa mengirim kode ke semua pengguna. Jaga akses akun GitHub (aktifkan 2FA).
 
+## Tahap kecil Claudex vid (v1.35)
+
+Claudex vid kembali bekerja per tahap seperti Claudex Doc: satu tahap = satu chat pendek = satu zip `stage_NN.zip` kumulatif.
+Urutan: Naskah/narasi/aset (jeda) > Pasang dan periksa aset > Sinkron, pose, kamera > Scene 3D > Props > Papan (boards) > Ilustrasi > Overlay, timing, subjek > Cek dan zip final.
+Tiap tahap hanya boleh mengerjakan id skill yang disebut di tugasnya. Checkpoint per tahap skill tetap jadi jaring pengaman bila jatah habis di tengah tahap.
+Proyek lama yang masih punya tahap besar "Bangun video sampai zip final" dipecah otomatis saat dilanjutkan (▶).
+Log `send` kini memuat `tahap` (mis. 2/9), `judul`, dan `chat` (urutan chat dalam tahap itu).
+Chat yang kena batas waktu / macet setelah prompt terkirim tidak dibuang lagi: aplikasi membuka chat yang sama, mengambil checkpoint / zip yang sudah ada, lalu melanjutkan.
+Macet = teks halaman tidak berubah 10 menit (sebelumnya mutasi DOM biasa ikut dihitung sehingga pengaman ini tidak pernah aktif).
+Uji: `node test/test_shiro_stages.js`.
+
 ## Render video (proyek Claudex vid)
 
 Proyek vid yang selesai menampilkan tombol **📂 Ekstrak** di panel Output. Tombol ini mengekstrak zip hasil akhir ke `Downloads\Claudex\<proyek>\<nama zip>` (folder baru tiap kali, tidak menimpa) lalu menawarkan **Buka folder**.
