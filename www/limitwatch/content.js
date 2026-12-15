@@ -1096,7 +1096,12 @@
       if (already && sawDialog && !dlg.length) return { outcome: 'skill-ok', text: 'dialog selesai tanpa galat (belum bisa dipastikan versinya)' };
     }
     if (errTxt) return { outcome: 'fail', text: 'why:skill-error ' + errTxt, cards: diag() };
-    return { outcome: 'fail', text: 'why:skill-timeout ' + where() + ` dropped=${dropped ? 1 : 0} input=${input ? 1 : 0} diterima=${fileShown() ? 1 : 0} klik=${clicked}`, cards: diag() };
+    {
+      const alertsNow = [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [class*="toast" i]')].filter(vis).map(txt).join(' ').slice(0, 160);
+      const dlgNow = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter(vis).map(txt).join(' ').slice(0, 160);
+      const mainNow = String(((document.querySelector('main') || document.body) || {}).innerText || '').replace(/\s+/g, ' ').slice(0, 300);
+      return { outcome: 'fail', text: 'why:skill-timeout ' + where() + ` dropped=${dropped ? 1 : 0} input=${input ? 1 : 0} diterima=${fileShown() ? 1 : 0} klik=${clicked}`, cards: `toast: ${alertsNow || '-'} | dialog: ${dlgNow || '-'} | halaman: ${mainNow} | ` + diag() };
+    }
   }
 
   // ---------- Update skill: hapus versi lama dulu ----------
@@ -1182,11 +1187,13 @@
     const lbl = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const ownText = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+    // v2.10b: judul boleh sedikit berbeda dari nama skill (huruf besar, akhiran pendek), dan tidak boleh berasal dari sidebar (judul chat)
     const titles = () => [...document.querySelectorAll('a, h1, h2, h3, h4, h5, p, span, div')]
-      .filter((e) => vis(e) && !e.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') && normName(ownText(e)) === want);
+      .filter((e) => { if (!vis(e) || e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]')) return false; const n = normName(ownText(e)); return n === want || (n.startsWith(want) && n.length <= want.length + 12); });
     const pageLen = () => ((document.body && document.body.innerText) || '').length;
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
     const diag = () => 'tombol: ' + clickables().map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
+    const listSnap = () => { const m = document.querySelector('main') || document.body; return 'teks halaman: ' + String((m && m.innerText) || '').replace(/\s+/g, ' ').slice(0, 420); };
     const newVerItem = () => [...document.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div, span')]
       .filter((e) => vis(e) && NEWVER_RE.test(txt(e)) && txt(e).length < 60 && ![...e.children].some((c) => NEWVER_RE.test(txt(c))))[0];
     const clickIt = (e) => { try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
@@ -1200,9 +1207,37 @@
       }
       return null;
     };
+    // Titik tiga kadang baru muncul saat baris disentuh (hover) atau diklik. Tombol yang label-nya memuat nama skill dipilih lebih dulu
+    // (mis. "More options for Shirovideo"), supaya tidak salah baris.
+    const labeledMore = () => clickables().find((b) => { const l = lbl(b); return l && MORE_RE.test(l) && normName(l).includes(want); });
+    const hover = (t) => {
+      let n = t;
+      for (let i = 0; i < 5 && n && n !== document.body; i++, n = n.parentElement) {
+        for (const ev of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'mousemove']) { try { n.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window })); } catch (_) {} }
+      }
+    };
+    // Cadangan setelah baris diketuk: coba SEMUA tombol titik tiga di halaman (di luar sidebar), satu per satu, sampai muncul item versi baru.
+    // Hanya tombol berlabel more/options/menu atau tanpa label; tombol berlabel hapus/tutup/kembali tidak pernah ditekan.
+    const tryAllMenus = async () => {
+      const cands = clickables().filter((b) => {
+        if (b.closest('nav, aside, [role="navigation"], [role="dialog"], [role="menu"]')) return false;
+        const l = lbl(b);
+        if (/delete|remove|hapus|trash|close|tutup|back|kembali|cancel|batal/i.test(l)) return false;
+        return MORE_RE.test(l) || (!l && !!b.querySelector('svg')) || (!!b.querySelector('svg') && l.length < 3);
+      });
+      for (const b of cands.slice(0, 8)) {
+        try { b.click(); } catch (_) { continue; }
+        await sleep(800);
+        if (await waitFor(newVerItem, 2000, 250)) return clickIt(newVerItem());
+        try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (_) {}
+        await sleep(300);
+      }
+      return false;
+    };
     // buka menu titik tiga di dekat elemen t, cari item versi baru
     const viaMenu = async (t) => {
-      const mb = moreBtnNear(t);
+      let mb = labeledMore() || moreBtnNear(t);
+      if (!mb) { hover(t); await sleep(600); mb = labeledMore() || moreBtnNear(t); }
       if (!mb) return false;
       try { mb.click(); } catch (_) { return false; }
       await sleep(900);
@@ -1224,17 +1259,22 @@
       }
     }
     const ts = titles();
-    if (!ts.length) return { absent: true };
+    if (!ts.length) return { absent: true, snap: listSnap() };
     const t = ts[0];
     // (1) langsung, (2) menu titik tiga baris
     if (newVerItem() && clickIt(newVerItem())) return { ok: true, how: 'tombol' };
     if (await viaMenu(t)) return { ok: true, how: 'menu' };
-    // (3) buka baris (halaman detail)
+    // (3) ketuk barisnya: titik tiga muncul di baris itu, atau halaman detail skill terbuka
     try { (t.closest('a') || t).click(); } catch (_) {}
-    await sleep(2500);
-    if (await waitFor(newVerItem, 5000, 250) && clickIt(newVerItem())) return { ok: true, how: 'detail' };
-    const t2 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0];
-    if (t2 && await viaMenu(t2)) return { ok: true, how: 'detail-menu' };
+    await sleep(2200);
+    if (newVerItem() && clickIt(newVerItem())) return { ok: true, how: 'detail' };
+    const t2 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0] || t;
+    if (await viaMenu(t2)) return { ok: true, how: 'klik-baris-menu' };
+    if (await waitFor(newVerItem, 3000, 250) && clickIt(newVerItem())) return { ok: true, how: 'detail-lambat' };
+    // baris sudah diketuk dan titik tiga masih belum terdeteksi: cari lagi judul skill di halaman, hover, lalu coba semua titik tiga
+    { const t3 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0]; if (t3) hover(t3); await sleep(600); }
+    if (await viaMenu(titles()[0] || t2)) return { ok: true, how: 'cari-ulang-menu' };
+    if (await tryAllMenus()) return { ok: true, how: 'semua-menu' };
     return { stop: { outcome: 'fail', text: 'why:skill-newversion-button ' + where(), cards: diag() } };
   }
 
@@ -1243,7 +1283,7 @@
     if (!update) return installSkill0(help, false, false);
     const o = await openNewVersion(help);
     if (o.stop) return o.stop;
-    if (o.absent) return { outcome: 'fail', text: 'why:skill-absent ' + where() };   // belum ada di akun ini: aplikasi memasang lewat halaman unggah
+    if (o.absent) return { outcome: 'fail', text: 'why:skill-absent ' + where(), cards: o.snap || '' };   // belum ada di akun ini: aplikasi memasang lewat halaman unggah
     await sleep(1200);   // dialog unggah versi baru terbuka
     const r = await installSkill0(help, true, true);
     if (r.outcome === 'skill-ok') r.text = ('versi baru diunggah (' + o.how + '); ' + (r.text || '')).slice(0, 140);
