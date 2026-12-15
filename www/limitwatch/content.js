@@ -923,13 +923,20 @@
     let lastSentAt = 0;
     let idleSince = 0;
     let lastPing = 0;
-    let lastChange = Date.now();   // terakhir ada perubahan di halaman (teks mengalir, status alat berubah)
+    let lastChange = Date.now();   // terakhir teks halaman benar-benar berubah (bukan sekadar mutasi DOM: pencacah waktu / animasi membuatnya selalu "berubah")
+    let lastLen = -1;
+    let lastLenAt = 0;
+    let everMd = false;
     const push = (md) => { lastSent = md; lastSentAt = Date.now(); return send({ type: 'workPartial', text: md }); };
     try {
       for (;;) {
         await sleep(600);
         if (Date.now() - lastPing > 15000) { lastPing = Date.now(); send({ type: 'ping' }); }   // jantung: aplikasi tahu halaman masih hidup
-        if (dirty) lastChange = Date.now();
+        if (Date.now() - lastLenAt > 5000) {
+          lastLenAt = Date.now();
+          let l = 0; try { l = ((document.body && document.body.innerText) || '').length; } catch (_) {}
+          if (l !== lastLen) { lastLen = l; lastChange = Date.now(); }
+        }
         const lt = limitText();
         const busy = !!stopBtn() || hasBusyText();
         if (lt) {
@@ -941,7 +948,8 @@
         if (isLoggedOut()) return { outcome: 'loggedout', text: '' };
         if (isChallenge()) return { outcome: 'fail', text: 'why:challenge ' + where() };
         const md = replyMarkdown(busy);
-        if (md && md !== lastSent && (dirty || Date.now() - lastSentAt > 5000) && Date.now() - lastSentAt > 2500) await push(md);
+        if (md) everMd = true;
+        if (md && md !== lastSent && (dirty || Date.now() - lastSentAt > 5000) && Date.now() - lastSentAt > 2500) { await push(md); lastChange = Date.now(); }
         dirty = false;
         if (!busy && md) {
           if (!idleSince) idleSince = Date.now();
@@ -953,8 +961,11 @@
           }
         } else idleSince = 0;
         if (!busy && !md && Date.now() - started > 90000) return { outcome: 'fail', text: 'why:no-response ' + where() };
-        // Macet: tombol stop menyala tapi halaman tidak berubah sama sekali 8 menit. Menyerah lebih awal daripada menunggu batas waktu tahap.
-        if (busy && Date.now() - lastChange > 8 * 60 * 1000) return { outcome: 'fail', text: 'why:stuck ' + where() };
+        // Macet: tombol stop menyala tapi teks halaman tidak berubah sama sekali 10 menit. Menyerah lebih awal daripada menunggu batas waktu tahap.
+        // Tidak pernah mulai: pesan terkirim, tombol stop menyala, tapi tidak ada satu huruf balasan pun dan halaman diam 4 menit.
+        // Biasanya permintaan kirim menggantung (chat tidak pernah tersimpan di server). Gagal cepat dan boleh dikirim ulang tanpa menghitung sebagai tahap gagal.
+        if (busy && !md && !everMd && Date.now() - lastChange > 4 * 60 * 1000) return { outcome: 'fail', text: 'why:no-start ' + where() };
+        if (busy && Date.now() - lastChange > 10 * 60 * 1000) return { outcome: 'fail', text: 'why:stuck ' + where() };
       }
     } finally { mo.disconnect(); }
   }
@@ -1309,7 +1320,7 @@
       let t = 0; try { t = ((document.body && document.body.innerText) || '').length; } catch (_) {}
       return [`vis=${document.visibilityState}`, `fase=${PHASE}`, `comp=${composer() ? 1 : 0}`, `file=${n('input[type="file"]')}`, `stop=${stopBtn() ? 1 : 0}`, `lim=${limitText() ? 1 : 0}`, `path=${location.pathname.slice(0, 22)}`, `len=${t}`, `err=${lastSendErr}`].join(' ');
     };
-    setInterval(() => { try { send({ type: 'hb', s: snap() }); } catch (_) {} }, 10000);
+    setInterval(() => { try { send({ type: 'hb', s: snap(), u: location.href }); } catch (_) {} }, 10000);
     let res = { outcome: 'fail', text: 'why:no-response', deleted: false };
     let pre = '';
     let data = '';
@@ -1366,6 +1377,7 @@
           sent = true;
           res = await watchWork();
           lap('kerja');
+          if (/^why:no-start/.test(res.text || '')) sent = false;   // chat tidak pernah terbentuk: aplikasi mengirim ulang tanpa menghitung percobaan tahap
           if (help.expect === 'shiro' && res.outcome !== 'loggedout') {
             const c = await collectZip('shiro');
             cards = c.cards;
