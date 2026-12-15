@@ -157,6 +157,7 @@
       instructions: `Chat ini melampirkan zip tahap sebelumnya dan aset pemilik proyek:\n${list.slice(0, 700)}${miss}\n` +
         'Model GLB / VRM yang besar adalah versi ringan (hanya tekstur dikecilkan); aplikasi menimpanya dengan file asli saat ekstrak. File *.info.txt = model yang tidak diunggah, isinya daftar nama tulang / morph / animasi. ' +
         'Periksa tiap model (tulang, morph, animasi, ukuran, arah hadap) dan catat di plan/aset.md; tahap berikutnya memakai nama dari catatan itu. Pasang file ke public/ sesuai KEBUTUHAN_ASET, sesuaikan timing dan subtitle dengan durasi mp3 dan isi srt. ' +
+        'Batasi pekerjaan: periksa model lewat skrip singkat (daftar tulang, morph, animasi saja), jangan membaca file biner utuh, jangan mencoba ulang berkali-kali. Satu chat pendek. ' +
         'WAJIB tulis aset_peta.json di akar proyek: {"nama file asli": "public/..."} untuk SETIAP aset (untuk *.info.txt pakai nama tanpa .info.txt). Model besar jangan dimasukkan ke zip.' +
         (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
     };
@@ -521,13 +522,54 @@
   // Tanpa chat rencana dan tanpa "pecah tahap": satu tahap aplikasi boleh memakan banyak chat,
   // tiap chat melanjutkan dari checkpoint terakhir. Zip stage_NN.zip hanya dibuat saat tahap tuntas.
   const SHIRO_IDLE_MAX = 4;   // chat berturut-turut tanpa satu pun tahap skill baru: berhenti
+  // v1.35: kembali ke tahap kecil seperti Claudex Doc. Satu tahap aplikasi = satu chat pendek = satu zip stage_NN.zip kumulatif.
+  // Tiap tahap menyebut persis id tahap skill (checkpoint.py) yang boleh dikerjakan. Checkpoint per tahap skill tetap dipakai
+  // sebagai jaring pengaman kalau jatah habis di tengah tahap aplikasi (chat berikutnya melanjutkan dari checkpoint itu).
+  const SHIRO_BUILD_TITLE = 'Bangun video sampai zip final';   // tahap besar lama (v1.33), dipecah otomatis oleh shiroSplitBuild
+  const SHIRO_GROUPS = [
+    { title: 'Sinkron, pose, kamera', ids: ['sync', 'kode-poses', 'kode-cameras'], pre: true },
+    { title: 'Scene 3D', ids: ['kode-scenes3d'] },
+    { title: 'Props', ids: ['kode-props'] },
+    { title: 'Papan (boards)', ids: ['kode-boards'] },
+    { title: 'Ilustrasi', ids: ['kode-illus'] },
+    { title: 'Overlay, timing, subjek', ids: ['kode-overlays', 'kode-timing', 'kode-subjek'] },
+    { title: 'Cek dan zip final', ids: ['cek', 'aset', 'zip'], last: true },
+  ];
   const shiroBuildStep = () => ({
-    title: 'Bangun video sampai zip final',
+    title: SHIRO_BUILD_TITLE,
     instructions: 'Kerjakan SEMUA tahap skill yang masih [ ] di tabel checkpoint.py, berurutan, satu per satu, sampai zip final. Jangan membuat rencana baru dan jangan memecah tahap. Kalau jatah habis di tengah, chat berikutnya melanjutkan dari checkpoint.',
   });
+  function shiroGroupSteps() {
+    return SHIRO_GROUPS.map((g) => {
+      const ids = g.ids.map((x) => '`' + x + '`').join(', ');
+      return {
+        title: g.title,
+        skillIds: g.ids.slice(),
+        instructions: [
+          `Kerjakan HANYA tahap skill ini menurut tabel checkpoint.py, berurutan, satu per satu: ${ids}.`,
+          'Id yang sudah [x] dilewati. Id yang tidak ada di tabel (mis. jalur A) diabaikan. Jangan mengerjakan tahap skill lain: chat lain mengerjakan tahap berikutnya.',
+          g.pre ? 'Lebih dulu, tahap `prompt` dan `naskah` yang masih [ ] ditandai `checkpoint.py done <proyek> <id> --skip` (tanpa menulis apa pun).' : '',
+          g.last ? 'Ini tahap terakhir: jalankan `check_cues.py`, pastikan KEBUTUHAN_ASET ada, lalu kemas zip final sesuai ATURAN TAHAP.' : 'Setelah semua id di atas [x] (atau tidak ada pekerjaan), langsung buat zip tahap sesuai ATURAN TAHAP, lalu BERHENTI.',
+          'Baca hanya bagian SKILL.md yang dipakai. Ubah file template dengan str_replace pada bagian topik saja, jangan tulis ulang penuh. Jangan membaca references/examples/naskah_* atau prompt_* utuh.',
+        ].filter(Boolean).join(' '),
+      };
+    });
+  }
   function shiroPlan(gate) {
-    const steps = [shiroBuildStep()];
+    const steps = shiroGroupSteps();
     return { summary: 'Video explainer dengan skill shirovideo. Progres dicatat skill di plan/progress.json.', steps: gate ? addGateStep(steps) : renumber(steps) };
+  }
+  // Rencana v1.33 (satu tahap besar di ujung) -> tahap kecil. Hanya kalau tahap besar itu terakhir dan belum selesai. null = tidak ada yang diubah.
+  // Id tahap besar dipakai tahap kecil pertama, jadi checkpoint yang sudah ada tetap menempel. Lampiran kecil (mp3/srt) pindah ke tahap terakhir.
+  function shiroSplitBuild(plan, state) {
+    if (!plan || !Array.isArray(plan.steps)) return null;
+    const i = plan.steps.findIndex((s) => s && s.title === SHIRO_BUILD_TITLE && !s.revision);
+    if (i < 0 || i !== plan.steps.length - 1) return null;
+    if (((state || {})[plan.steps[i].id] || {}).status === 'done') return null;
+    const carry = plan.steps[i].assetPaths;
+    const groups = shiroGroupSteps();
+    if (Array.isArray(carry) && carry.length) groups[groups.length - 1].assetPaths = carry.slice();
+    return Object.assign({}, plan, { steps: renumber(plan.steps.slice(0, i).concat(groups)) });
   }
   // Proyek lama (rencana banyak tahap / hasil pecahan): tahap yang sudah selesai dipertahankan, sisanya diringkas.
   function shiroUpgrade(plan, state) {
@@ -1311,7 +1353,7 @@
     renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
-    skillNameFromFile, skillVersionFromFile, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
+    skillNameFromFile, skillVersionFromFile, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
     buildProgress, finalDocRe, slimZip, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
