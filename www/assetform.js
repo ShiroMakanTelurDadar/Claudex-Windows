@@ -1,5 +1,4 @@
-// Form aset proyek Claudex vid, dua bentuk: "Input Model (sebelum zip dibuat)" saat proyek dijeda setelah tahap 1 (ctx.gate), dan
-// "Pasang Model ke Zip (zip sudah jadi)" setelah proyek selesai (zip hasil akhir sudah ada).
+// Form "Asset Video" untuk proyek Claudex vid. Tampil di kolom chat SETELAH proyek selesai (zip hasil akhir sudah ada).
 //   1. Membaca zip hasil akhir di Out/: KEBUTUHAN_ASET*.txt dan README (lihat RelayCore.readAssetInfo) -> daftar aset yang dibutuhkan,
 //      dikelompokkan Model 3D / Animasi / Suara dan Subtitle (butir tanpa "opsional" = wajib).
 //   2. Pemilik proyek menambahkan file lewat "+ Tambahkan file"; file disimpan di <proyek>/Aset/ (belum dikirim).
@@ -28,22 +27,10 @@
     ['Kapwing', 'srt', 'https://www.kapwing.com/subtitles', 'kapwing.com/subtitles'],
   ];
 
-  // Peran model dari nama file: narrator = narator, sidechar = karakter pendukung manusia, objek = benda / binatang (objek1 = hypercar)
-  const SLOT_RE = /^(narrator|sidechar|objek)(\d+)\.[a-z0-9]+$/i;
-  const SLOT_HINT = 'Peran model: narrator = narator, sidechar = karakter pendukung manusia, objek = benda atau binatang (objek1 = hypercar hanya bila kotak lelucon hypercar dicentang). Masukkan model sesuai keterangan di samping nama file, jangan tertukar.';
-  function itemLabel(it, hyperOn) {
-    const m = SLOT_RE.exec(it.file);
-    let d = it.desc || '';
-    if (m) {
-      const kind = m[1].toLowerCase(), n = parseInt(m[2], 10);
-      if (kind === 'objek' && n === 1 && hyperOn) { if (!/hypercar/i.test(d)) d = d ? 'Hypercar, ' + d : 'Hypercar'; }
-      else if (!d) d = kind === 'narrator' ? 'Narator' : kind === 'sidechar' ? `Karakter pendukung ${n}` : `Objek ${n}`;
-    }
-    return `${d ? d + ' ' : ''}[${it.file}]${it.optional ? ' (opsional)' : ''}`;
-  }
-
   let cache = { key: '', node: null, api: null };
 
+  // "MODEL 3D: Kasir burger" -> "Kasir burger" (judul bagian di form sudah menyebut jenisnya)
+  const tidyDesc = (d) => String(d).replace(/^\s*(model\s*3d|animasi|audio|subtitle|suara)\s*[:\-]\s*/i, '').trim();
   const extOf = (n) => String(n || '').split('.').pop().toLowerCase();
   const fmtSize = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB');
 
@@ -83,8 +70,6 @@
     let loadErr = '';
     let attached = [];        // [{path, size, light}] isi <proyek>/Aset/ (tingkat atas saja); light = yang dikirim menggantikan file asli
     let busy = false;
-    let brief = '';           // In/brief.md, untuk menebak lelucon hypercar
-    let hyper = null;         // pilihan kotak centang lelucon hypercar; null = otomatis (brief / daftar Claude)
 
     const root = el('div', { class: 'avf' });
     const body = el('div', { class: 'avbody' });
@@ -163,50 +148,14 @@
 
     const has = (file) => attached.some((a) => a.path.toLowerCase() === file.toLowerCase());
 
-    // ---- Lelucon hypercar: objek1.glb = hypercar hanya bila dicentang; selain itu objek pertama mulai dari objek1.glb
-    const objNum = (f) => { const m = /^objek(\d+)\./i.exec(f); return m ? parseInt(m[1], 10) : 0; };
-    const isCarItem = (it) => objNum(it.file) > 0 && /hypercar/i.test(it.desc || '');
-    const baseModels = () => (info && info.groups && info.groups.model) || [];
-    const autoHyper = () => RC.wantsHypercar(brief) || baseModels().some(isCarItem);
-    const isHyper = () => (hyper === null ? autoHyper() : hyper);
-    function modelList() {
-      const base = baseModels();
-      const on = isHyper();
-      const car = base.find(isCarItem);
-      const objs = base.filter((it) => objNum(it.file) > 0 && it !== car).sort((a, b) => objNum(a.file) - objNum(b.file));
-      const out = base.filter((it) => objNum(it.file) === 0);
-      if (on) out.push({ file: 'objek1.' + (car ? extOf(car.file) : 'glb'), desc: (car && car.desc) || 'Hypercar (lelucon)', optional: false });
-      objs.forEach((it, i) => out.push({ file: `objek${i + (on ? 2 : 1)}.${extOf(it.file)}`, desc: it.desc, optional: it.optional }));
-      return out;
-    }
-    function setHyper(v) {
-      hyper = v;
-      try { R().fs.write(`${name}/State/gag_hypercar.txt`, v ? '1' : '0'); } catch (_) {}
-      paint();
-    }
-    function hyperBox() {
-      const on = isHyper();
-      const inp = el('input', { type: 'checkbox', 'aria-label': 'Tambahkan lelucon hypercar' });
-      inp.checked = on;
-      inp.addEventListener('change', () => setHyper(inp.checked));
-      return el('div', { class: 'avneed' },
-        el('label', { class: 'avline', style: 'cursor:pointer;gap:8px;align-items:center' }, inp,
-          el('span', { class: 'avtxt', text: 'Tambahkan lelucon hypercar (wajib unggah model hypercar, nama file objek1.glb)' })),
-        el('div', { class: 'avnone', text: on ? 'Dicentang: objek1.glb wajib berisi model hypercar.' : 'Tidak dicentang: tanpa lelucon hypercar. objek1.glb boleh diisi objek lain sesuai daftar.' }));
-    }
-
     function sectionNode(sec) {
-      const items = info && info.groups ? (sec.key === 'model' ? modelList() : info.groups[sec.key]) : [];
+      const items = info && info.groups ? info.groups[sec.key] : [];
       const mine = attached.filter((a) => RC.assetGroup(a.path) === sec.key);
       if (sec.optionalSection && !items.length && !mine.length) return null;
-      const add = el('div', { class: 'avadd' },
-        el('button', { type: 'button', class: 'avplus', text: '+', 'aria-label': `Tambahkan file ${sec.title}`, onclick: () => { pickKey = sec.key; fileIn.accept = sec.accept; fileIn.click(); } }),
-        el('button', { type: 'button', class: 'avaddt', text: 'Tambahkan file', onclick: () => { pickKey = sec.key; fileIn.accept = sec.accept; fileIn.click(); } }),
-      );
       const need = items.length
         ? el('div', { class: 'avneed' }, ...items.map((it) => el('div', { class: `avline${has(it.file) ? ' ok' : ''}` },
           el('span', { class: 'avmark', text: has(it.file) ? '✓' : '•' }),
-          el('span', { class: 'avtxt', text: itemLabel(it, sec.key === 'model' && isHyper()) }))))
+          el('span', { class: 'avtxt', text: `${it.desc ? tidyDesc(it.desc) + ' ' : ''}[${it.file}]${it.optional ? ' (opsional)' : ''}` }))))
         : el('div', { class: 'avnone', text: info ? 'Tidak ada daftar untuk bagian ini.' : 'Membaca zip proyek...' });
       const chips = mine.length
         ? el('div', { class: 'avfiles' }, ...mine.map((a) => el('div', { class: 'avchip' },
@@ -214,9 +163,12 @@
           el('span', { class: 'avcs', text: (a.size ? fmtSize(a.size) : '') + (a.light ? (/\.info\.txt$/.test(a.light.path) ? ' · ringkasan saja' : ` · dikirim ${fmtSize(a.light.size || 0)}`) : '') }),
           el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': `Hapus ${a.path}`, onclick: () => removeFile(a.path) }))))
         : null;
-      if (need && items.some((it) => SLOT_RE.test(it.file))) need.append(el('div', { class: 'avnone', text: SLOT_HINT }));
-      const kids = [el('div', { class: 'avh2', text: sec.title }),
-        el('div', { class: 'avbox' }, add, sec.key === 'model' && info ? hyperBox() : null, el('div', { class: 'avl', text: sec.need }), need, chips)];
+      // Tombol + di samping judul bagian (kecil, tidak memakan baris sendiri)
+      const pick = () => { pickKey = sec.key; fileIn.accept = sec.accept; fileIn.click(); };
+      const head = el('div', { class: 'avhead' },
+        el('div', { class: 'avh2', text: sec.title }),
+        el('button', { type: 'button', class: 'avplus', text: '+', title: 'Tambahkan file', 'aria-label': `Tambahkan file ${sec.title}`, onclick: pick }));
+      const kids = [head, el('div', { class: 'avbox' }, el('div', { class: 'avl', text: sec.need }), need, chips)];
       if (sec.key === 'audio') {
         if (info && info.narrName) kids[1].append(el('div', { class: 'avnarr' }, el('span', { class: 'avnn', text: `File ${info.narrName}` }), el('button', { type: 'button', class: 'avdl', text: 'Unduh', onclick: downloadNarr })));
         kids[1].append(el('div', { class: 'avl', text: 'link web' }),
@@ -228,11 +180,7 @@
     }
 
     function paint() {
-      // Dua bentuk form yang sama-sama bernama Asset Video: judul dan keterangan singkat membedakannya
-      const T = ctx.gate
-        ? ['Input Model (sebelum zip dibuat)', 'Proyek dijeda sebelum kode video dibuat. Unggah model, narasi (mp3), dan subtitle (srt) di sini. Setelah dikirim, Claude menulis kode proyek lalu membuat zip.']
-        : ['Pasang Model ke Zip (zip sudah jadi)', 'Zip proyek sudah selesai. Tambahkan model atau file yang kurang, lalu Claude memasangnya ke zip. Model besar ditimpa file aslinya saat Ekstrak.'];
-      const kids = [el('div', { class: 'avh1', text: T[0] }), el('div', { class: 'avnone', text: T[1] })];
+      const kids = [el('div', { class: 'avh1', text: 'Asset Video' })];
       if (loadErr) kids.push(el('div', { class: 'avwarn', text: loadErr }));
       if (info && !info.needsName && !info.readmeName) kids.push(el('div', { class: 'avwarn', text: 'KEBUTUHAN_ASET dan README tidak ditemukan di zip hasil akhir. Tambahkan aset yang kamu punya, lalu kirim.' }));
       const g = info && info.groups;
@@ -253,7 +201,7 @@
       const g = info && info.groups;
       if (!g) return [];
       const out = [];
-      for (const k of Object.keys(g)) for (const it of (k === 'model' ? modelList() : g[k])) if (!it.optional && !has(it.file)) out.push(it.file);
+      for (const k of Object.keys(g)) for (const it of g[k]) if (!it.optional && !has(it.file)) out.push(it.file);
       return out;
     }
 
@@ -271,7 +219,7 @@
       if (!attached.length) { toast('Tambahkan file aset dulu lewat tombol +.', 5000); return false; }
       busy = true;
       try {
-        const ok = await R()[ctx.gate ? 'addGateAssets' : 'addAssetStep'](name, { files: attached.map((a) => a.path), missing: missing(), note: note || '', roles: info && info.groups ? { hypercar: isHyper(), slots: modelList().map((it) => ({ file: it.file, desc: it.desc })) } : null });
+        const ok = await R()[ctx.gate ? 'addGateAssets' : 'addAssetStep'](name, { files: attached.map((a) => a.path), missing: missing(), note: note || '' });
         return !!ok;
       } catch (e) { toast('Gagal mengirim aset: ' + ((e && e.message) || e), 7000); return false; }
       finally { busy = false; }
@@ -281,8 +229,6 @@
     paint();
     refreshAttached();
     (async () => {
-      try { brief = (await R().fs.read(`${name}/In/brief.md`)) || ''; } catch (_) { brief = ''; }
-      try { const g = ((await R().fs.read(`${name}/State/gag_hypercar.txt`)) || '').trim(); if (g === '1' || g === '0') hyper = g === '1'; } catch (_) {}
       try {
         info = await RC.readAssetInfo(await readZipBytes(`${name}/Out/${ctx.zip}`));
       } catch (e) { loadErr = 'Zip hasil akhir tidak bisa dibaca: ' + ((e && e.message) || e); info = { groups: { model: [], anim: [], audio: [], other: [] }, needs: '', readme: '', narr: '', narrName: '', needsName: 'x', readmeName: 'x' }; }
