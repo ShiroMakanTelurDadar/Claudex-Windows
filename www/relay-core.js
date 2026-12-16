@@ -686,8 +686,7 @@
   const SHIRO_RULES = [
     'ATURAN JENIS SHIRO (video explainer):',
     '- Semua pekerjaan memakai skill shirovideo (cari foldernya: `ls -d /mnt/skills/*/shirovideo`). Baca SKILL.md-nya dulu dan ikuti Aturan keras-nya.',
-    '- Model: SELALU minta model narator DAN hypercar (hypercar bagian dari setiap video). Tulis plan/karakter.json dari naskah untuk karakter lain yang tampil ({\"sidechar\": [{\"nama\": \"Kuda\", \"scene\": [\"S03\"], \"binatang\": true}]}, atau {\"sidechar\": []}). Skill tidak punya model bawaan.',
-    '- Di plan/karakter.json isi juga "bentuk" (wujud model yang harus disiapkan pemilik proyek, maks 12 kata) untuk tiap sidechar, plus "narator": {"bentuk": "..."}. Contoh: "manusia pria dewasa, seragam kasir merah".',
+    '- Model: narator (narrator1) WAJIB di tiap proyek. Hypercar: wajib HANYA bila brief/naskah menyebut hypercar (plan/karakter.json "hypercar": true), selain itu tetap didaftarkan tapi OPSIONAL (tidak pernah hilang begitu saja dari KEBUTUHAN_ASET). Label tiap model SELALU peran dulu baru nama ("Narator Anby", bukan "Anby (narator)"); tanpa nama cukup tulis perannya. Ikuti skema plan/karakter.json dan "bentuk" / "narator_bentuk" persis seperti ditulis di SKILL.md skill shirovideo (versi skema bisa berubah; SKILL.md yang berlaku, bukan aturan ini).',
     '- Nama model di daftar aset: ambil dari brief atau nama file lampiran. Dilarang mengarang nama orang (mis. Vera, Bimo). Narator tanpa nama = "Narator". Karakter pendukung tanpa nama = sebut perannya di naskah (mis. "Kasir burger"). Benda atau binatang = nama bendanya.',
     '- Sandbox tidak punya jaringan: jangan mengunduh aset, jangan `npm install`, jangan merender video, jangan menjalankan `tsc`. Video dirender pemilik proyek di laptopnya.',
     '- Mesin skill (mocap, rig, wajah, lip-sync, toon, PixelStage, subtitle, audio) tidak boleh diubah. Narasi video selalu bahasa Inggris.',
@@ -1353,21 +1352,20 @@
     for (const k of Object.keys(res)) res[k].sort((a, b) => (a.optional - b.optional));
     return res;
   }
-  // Peran dan bentuk tiap model: {role, shape, scene}. Sumber: keterangan KEBUTUHAN_ASET + plan/karakter.json (field "bentuk").
-  const SLOT_ROLE = { narrator1: 'Narator', narrator2: 'Narator, kostum kedua', sidechar2: 'Hypercar' };
-  const SLOT_SHAPE = { narrator1: 'karakter 3D manusia (gaya anime) yang membawakan narasi', narrator2: 'karakter narator yang sama dengan kostum lain', sidechar2: 'mobil hypercar' };
-  function describeModel(item, karakter) {
+  // Peran dan bentuk tiap model: {role, shape, scene}. Sumber: baris keterangan KEBUTUHAN_ASET saja (skill shirovideo menulis "; bentuk: ..."
+  // dari plan/karakter.json di situ sendiri), jadi parsernya tidak terikat ke satu skema karakter.json dan tetap berfungsi walau skill diperbarui.
+  const SLOT_ROLE = { narrator1: 'Narator', narrator2: 'Narator, kostum kedua' };
+  function describeModel(item) {
     const slot = String(item.file).replace(/\.[^.]+$/, '').toLowerCase();
     let desc = String(item.desc || '').replace(/^\s*model\s*3d\s*:\s*/i, '');
-    const animal = /;\s*binatang\b/i.test(desc);
-    desc = desc.replace(/;\s*binatang\b.*$/i, '');
     let scene = '';
     desc = desc.replace(/\(\s*muncul di ([^)]*)\)/i, (_, s) => { scene = s.trim(); return ''; }).replace(/\(\s*wajib[^)]*\)/i, '').trim();
+    let shape = '';
+    desc = desc.replace(/;\s*bentuk\s*:\s*([^;]+)/i, (_, s) => { shape = s.trim(); return ''; });
+    const animal = /;\s*binatang\b/i.test(desc);
+    desc = desc.replace(/;\s*binatang\b.*$/i, '').replace(/\s{2,}/g, ' ').trim();
     const role = desc || SLOT_ROLE[slot] || 'Peran belum tercatat';
-    const k = karakter || {};
-    const list = Array.isArray(k.sidechar) ? k.sidechar : [];
-    const hit = /^narrator/.test(slot) ? k.narator : list.find((c) => c && String(c.nama).toLowerCase() === role.toLowerCase());
-    const shape = String((hit && hit.bentuk) || '').trim() || SLOT_SHAPE[slot] || (animal ? 'binatang, berrig dengan animasi jalan' : '');
+    if (!shape && animal) shape = 'binatang, berrig dengan animasi jalan';
     return { role, shape, scene };
   }
   // Cari isi teks yang dibutuhkan form dari zip hasil akhir: KEBUTUHAN_ASET, README, narasi. Tahan galat tiap entri.
@@ -1383,11 +1381,8 @@
     const needs = needsE ? await txt(needsE) : '';
     const readme = readmeE ? await txt(readmeE) : '';
     const narr = narrE ? await txt(narrE) : '';
-    const karE = pick(/^karakter\.json$/i)[0];
-    let karakter = null;
-    try { karakter = karE ? JSON.parse(await txt(karE)) : null; } catch (_) {}
     const groups = parseAssetNeeds(needs, readme, ents.map((e) => e.name));
-    for (const it of groups.model) Object.assign(it, describeModel(it, karakter));
+    for (const it of groups.model) Object.assign(it, describeModel(it));
     return {
       needs, readme, narrName: narrE ? baseName(narrE.name) : '', narr,
       needsName: needsE ? baseName(needsE.name) : '', readmeName: readmeE ? baseName(readmeE.name) : '',
