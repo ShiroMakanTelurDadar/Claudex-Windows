@@ -148,6 +148,12 @@
 
     const has = (file) => attached.some((a) => a.path.toLowerCase() === file.toLowerCase());
 
+    // Model 3D: peran sebagai judul, lalu bentuk yang harus disiapkan, lalu nama file
+    const modelText = (it) => el('div', { class: 'avtxt' },
+      el('div', { class: 'avrole', text: `${it.role}${it.optional ? ' (opsional)' : ''}` }),
+      it.shape ? el('div', { class: 'avshape', text: `Bentuk: ${it.shape}` }) : null,
+      el('div', { class: 'avfile', text: `[${it.file}]${it.scene ? ' muncul di ' + it.scene : ''}` }));
+
     function sectionNode(sec) {
       const items = info && info.groups ? info.groups[sec.key] : [];
       const mine = attached.filter((a) => RC.assetGroup(a.path) === sec.key);
@@ -155,7 +161,8 @@
       const need = items.length
         ? el('div', { class: 'avneed' }, ...items.map((it) => el('div', { class: `avline${has(it.file) ? ' ok' : ''}` },
           el('span', { class: 'avmark', text: has(it.file) ? '✓' : '•' }),
-          el('span', { class: 'avtxt', text: `${it.desc ? tidyDesc(it.desc) + ' ' : ''}[${it.file}]${it.optional ? ' (opsional)' : ''}` }))))
+          sec.key === 'model' ? modelText(it)
+            : el('span', { class: 'avtxt', text: `${it.desc ? tidyDesc(it.desc) + ' ' : ''}[${it.file}]${it.optional ? ' (opsional)' : ''}` }))))
         : el('div', { class: 'avnone', text: info ? 'Tidak ada daftar untuk bagian ini.' : 'Membaca zip proyek...' });
       const chips = mine.length
         ? el('div', { class: 'avfiles' }, ...mine.map((a) => el('div', { class: 'avchip' },
