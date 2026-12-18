@@ -512,6 +512,20 @@
       }
       job.shiroV3 = true;
     }
+    // v1.36: proyek lama mendapat tahap Scan model sebelum tahap sinkron (sekali saja)
+    if (job.type === 'shiro' && job.plan && !job.shiroV4) {
+      const p4 = RC.shiroAddScan(job.plan, job.steps || {});
+      if (p4) {
+        const old = job.steps || {};
+        job.steps = {};
+        for (const s of p4.steps) job.steps[s.id] = old[s.id] && old[s.id].status === 'done' ? old[s.id] : { status: 'pending', got: [] };
+        job.plan = p4; job.split = null; job.tries = {}; job.stageFails = {};
+        await fs.write(jp(name, 'State/plan.json'), JSON.stringify(p4, null, 1));
+        await writeProgress(job);
+        await logEv(name, 'plan-scan', { steps: p4.steps.length });
+      }
+      job.shiroV4 = true;
+    }
     // Model besar di In/ dibagi per tahap, sekali saja, selama belum ada tahap kode yang selesai
     if (job.type === 'shiro' && job.plan && !job.assetBatched && !job.plan.steps.some((s) => !s.gate && ((job.steps || {})[s.id] || {}).status === 'done') && !job.ckpt) {
       try { await batchAssets(job); job.assetBatched = true; await saveJob(job); }
