@@ -31,6 +31,12 @@ Chat yang kena batas waktu / macet setelah prompt terkirim tidak dibuang lagi: a
 Macet = teks halaman tidak berubah 10 menit (sebelumnya mutasi DOM biasa ikut dihitung sehingga pengaman ini tidak pernah aktif).
 Uji: `node test/test_shiro_stages.js`.
 
+## Tahap Scan model (Claudex vid, v1.36)
+
+Skill shirovideo v2.16 tidak lagi bergantung pada satu model. Tahap baru **Scan model** berjalan tepat setelah aset terpasang dan sebelum Sinkron, pose, kamera: skill menjalankan `scan_model.py`, yang membaca setiap model kiriman (GLB, VRM, atau ringkasan `.info.txt`) dan menulis `public/model/rig.json` serta `plan/scan/<file>.md` (tulang inti, tulang wajah atau morph, telinga/ekor/rambut, tinggi, peringatan). Kode proyek mengikuti profil itu. Tahap "Pasang dan periksa aset" kini hanya memasang file.
+Proyek lama mendapat tahap ini otomatis bila tahap sinkron belum selesai. Uji: `node test/test_shiro_stages.js`.
+Pasang skill versi sama (2.16) di semua akun.
+
 ## Render video (proyek Claudex vid)
 
 Proyek vid yang selesai menampilkan tombol **📂 Ekstrak** di panel Output. Tombol ini mengekstrak zip hasil akhir ke `Downloads\Claudex\<proyek>\<nama zip>` (folder baru tiap kali, tidak menimpa) lalu menawarkan **Buka folder**.
