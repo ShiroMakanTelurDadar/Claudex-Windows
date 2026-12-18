@@ -156,8 +156,8 @@
       title: 'Pasang dan periksa aset',
       instructions: `Chat ini melampirkan zip tahap sebelumnya dan aset pemilik proyek:\n${list.slice(0, 700)}${miss}\n` +
         'Model GLB / VRM yang besar adalah versi ringan (hanya tekstur dikecilkan); aplikasi menimpanya dengan file asli saat ekstrak. File *.info.txt = model yang tidak diunggah, isinya daftar nama tulang / morph / animasi. ' +
-        'Periksa tiap model (tulang, morph, animasi, ukuran, arah hadap) dan catat di plan/aset.md; tahap berikutnya memakai nama dari catatan itu. Pasang file ke public/ sesuai KEBUTUHAN_ASET, sesuaikan timing dan subtitle dengan durasi mp3 dan isi srt. ' +
-        'Batasi pekerjaan: periksa model lewat skrip singkat (daftar tulang, morph, animasi saja), jangan membaca file biner utuh, jangan mencoba ulang berkali-kali. Satu chat pendek. ' +
+        'Tahap ini HANYA memasang: taruh tiap file di public/ (model ke public/model/ sesuai peran: narrator1.glb, sidechar1.glb, objek1.glb, dst.), salin narration.mp3 dan narration.srt, sesuaikan timing dan subtitle dengan durasi mp3 dan isi srt. ' +
+        'JANGAN memetakan tulang, mengubah rigMap.ts, atau memeriksa isi model di sini: tahap berikutnya, Scan model (scan_model.py), memindai SETIAP model secara umum dan menulis public/model/rig.json. Jangan membaca file biner utuh, jangan mencoba ulang berkali-kali. Satu chat pendek. ' +
         'WAJIB tulis aset_peta.json di akar proyek: {"nama file asli": "public/..."} untuk SETIAP aset (untuk *.info.txt pakai nama tanpa .info.txt). Model besar jangan dimasukkan ke zip.' +
         (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
     };
@@ -186,7 +186,7 @@
       title: `Pasang model ${k + 1}/${n}`,
       assetBatch: true,
       instructions: `HANYA pasang dan periksa model kiriman ${k + 1} dari ${n}: ${names.join(', ')}. Semua model pemilik proyek: ${all.join(', ')} (yang lain datang di kiriman lain; jangan diminta, jangan dikarang). ` +
-        'Bila belum ada ruang kerja, buka dengan build_project.py init. Bila narration.mp3 / narration.srt terlampir, salin ke public/. Lampiran lain (naskah, narasi txt, gambar) simpan di folder proyek supaya ikut zip tahap. Pasang model ke public/model/ sesuai perannya, periksa lewat skrip singkat (tulang, morph, animasi, ukuran, arah hadap), TAMBAHKAN hasilnya ke plan/aset.md dan aset_peta.json {"nama file asli": "public/..."} tanpa menimpa isi kiriman sebelumnya. ' +
+        'Bila belum ada ruang kerja, buka dengan build_project.py init. Bila narration.mp3 / narration.srt terlampir, salin ke public/. Lampiran lain (naskah, narasi txt, gambar) simpan di folder proyek supaya ikut zip tahap. Pasang model ke public/model/ sesuai perannya (jangan memetakan tulang di sini; tahap Scan model melakukannya), TAMBAHKAN catatan pasang ke plan/aset.md dan aset_peta.json {"nama file asli": "public/..."} tanpa menimpa isi kiriman sebelumnya. ' +
         'Jangan kerjakan tahap skill lain. Jangan masukkan file model ke zip. Satu chat pendek.',
     };
   }
@@ -558,7 +558,18 @@
   // Tiap tahap menyebut persis id tahap skill (checkpoint.py) yang boleh dikerjakan. Checkpoint per tahap skill tetap dipakai
   // sebagai jaring pengaman kalau jatah habis di tengah tahap aplikasi (chat berikutnya melanjutkan dari checkpoint itu).
   const SHIRO_BUILD_TITLE = 'Bangun video sampai zip final';   // tahap besar lama (v1.33), dipecah otomatis oleh shiroSplitBuild
+  // v1.36: tahap Scan model. Skill memindai SETIAP model kiriman pemilik (tulang, wajah, morph, tinggi) ke public/model/rig.json
+  // supaya kode topik tidak bergantung pada satu model. Berjalan tepat setelah model terpasang, sebelum sinkron, pose, dan kamera.
+  const SHIRO_SCAN_TITLE = 'Scan model';
+  const SHIRO_SCAN_TEXT = [
+    'Kerjakan HANYA tahap skill ini menurut tabel checkpoint.py: `scan`.',
+    'Model pemilik proyek sudah ada di public/model/ (file asli, versi ringan, atau *.info.txt). Jalankan `python3 scripts/scan_model.py <proyek>` (di folder skill shirovideo). Skrip ini memindai model APA PUN tanpa nama model yang tertanam, lalu menulis public/model/rig.json dan plan/scan/<file>.md.',
+    'Baca plan/scan/*.md. Baris `CHECK` atau `PERINGATAN` = jangan menebak: perbaiki satu tulang dengan `scan_model.py <proyek> --set <file> core.<peran>=<NamaTulang>`, atau tulis terus terang di plan/aset.md bahwa rig tidak bisa dipetakan. Mode wajah `none` dicatat apa adanya. Bone yang kosong diisi otomatis dari template proporsi Dona yang diskalakan ke model itu (cadangan, dicatat di laporan); Dona tidak menggantikan model pemilik. Jangan mengubah rigMap.ts, faceRig.ts, donaRef.ts, atau mesin lain.',
+    'Salin ringkasan hasil scan (konvensi nama, keyakinan, mode wajah, telinga/ekor/rambut ada atau tidak, peringatan) ke plan/aset.md. Tanpa model berrangka: `checkpoint.py done <proyek> scan --skip`.',
+    'Setelah `scan` [x] langsung buat zip tahap sesuai ATURAN TAHAP (sertakan public/model/rig.json dan plan/scan/), lalu BERHENTI.',
+  ].join(' ');
   const SHIRO_GROUPS = [
+    { title: SHIRO_SCAN_TITLE, ids: ['scan'], scan: true },
     { title: 'Sinkron, pose, kamera', ids: ['sync', 'kode-poses', 'kode-cameras'], pre: true },
     { title: 'Scene 3D', ids: ['kode-scenes3d'] },
     { title: 'Props', ids: ['kode-props'] },
@@ -574,6 +585,7 @@
   function shiroGroupSteps() {
     return SHIRO_GROUPS.map((g) => {
       const ids = g.ids.map((x) => '`' + x + '`').join(', ');
+      if (g.scan) return { title: g.title, skillIds: g.ids.slice(), instructions: SHIRO_SCAN_TEXT };
       return {
         title: g.title,
         skillIds: g.ids.slice(),
@@ -602,6 +614,17 @@
     const groups = shiroGroupSteps();
     if (Array.isArray(carry) && carry.length) groups[groups.length - 1].assetPaths = carry.slice();
     return Object.assign({}, plan, { steps: renumber(plan.steps.slice(0, i).concat(groups)) });
+  }
+  // Proyek v1.35 yang belum punya tahap Scan model: sisipkan tepat sebelum tahap sinkron, hanya bila sinkron belum selesai.
+  // null = tidak ada yang diubah (sudah ada, atau terlalu jauh: skill menandai `scan` sebagai skip di proyek lama).
+  function shiroAddScan(plan, state) {
+    if (!plan || !Array.isArray(plan.steps)) return null;
+    if (plan.steps.some((s) => s && (s.skillIds || []).includes('scan'))) return null;
+    const i = plan.steps.findIndex((s) => s && (s.skillIds || []).includes('sync'));
+    if (i < 0 || ((state || {})[plan.steps[i].id] || {}).status === 'done') return null;
+    const g = SHIRO_GROUPS[0];
+    const step = { title: g.title, skillIds: g.ids.slice(), instructions: SHIRO_SCAN_TEXT };
+    return Object.assign({}, plan, { steps: renumber(plan.steps.slice(0, i).concat([step], plan.steps.slice(i))) });
   }
   // Proyek lama (rencana banyak tahap / hasil pecahan): tahap yang sudah selesai dipertahankan, sisanya diringkas.
   function shiroUpgrade(plan, state) {
@@ -1412,7 +1435,7 @@
     renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
-    skillNameFromFile, skillVersionFromFile, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
+    skillNameFromFile, skillVersionFromFile, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
     buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
