@@ -36,9 +36,22 @@ const rev = { summary: 's', steps: RC.renumber(old.steps.concat([{ title: 'Revis
 assert.strictEqual(RC.shiroSplitBuild(rev, {}), null);
 
 // Prompt tahap: memuat id skill, aturan zip tahap, dan melampirkan zip sebelumnya
-const pr = RC.buildStepPrompt({ plan: n, step: n.steps[2], index: 2, inFiles: [], type: 'shiro', saver: true, hint: '', prevZip: n.steps[1].zip, progress: '', brief: 'burger' });
-assert(pr.includes('`sync`') && pr.includes('checkpoint.py resume stage_02.zip'));
-assert(pr.includes('pack <proyek> --out /mnt/user-data/outputs/stage_03.zip'));
+const pr = RC.buildStepPrompt({ plan: n, step: n.steps[3], index: 3, inFiles: [], type: 'shiro', saver: true, hint: '', prevZip: n.steps[2].zip, progress: '', brief: 'burger' });
+assert(pr.includes('`sync`') && pr.includes('checkpoint.py resume stage_03.zip'));
+assert(pr.includes('pack <proyek> --out /mnt/user-data/outputs/stage_04.zip'));
+
+// v1.36: tahap Scan model ada tepat sebelum tahap sinkron, dan memakai scan_model.py
+assert.deepStrictEqual(p.steps[1].skillIds, ['scan']);
+assert(p.steps[1].instructions.includes('scan_model.py') && p.steps[1].instructions.includes('HANYA'));
+assert.strictEqual(n.steps[2].title, RC.SHIRO_SCAN_TITLE);
+// Migrasi proyek v1.35: sisipkan sekali, hanya bila sinkron belum selesai
+const legacy = { summary: 's', steps: RC.renumber(RC.shiroPlan(true).steps.filter((s) => !(s.skillIds || []).includes('scan'))) };
+const withScan = RC.shiroAddScan(legacy, {});
+assert(withScan && withScan.steps.length === legacy.steps.length + 1);
+assert.deepStrictEqual(withScan.steps[1].skillIds, ['scan']);
+withScan.steps.forEach((s, i) => assert.strictEqual(s.zip, RC.stageName(i)));
+assert.strictEqual(RC.shiroAddScan(withScan, {}), null);
+assert.strictEqual(RC.shiroAddScan(legacy, { [legacy.steps[1].id]: { status: 'done' } }), null);
 const lastPr = RC.buildStepPrompt({ plan: n, step: n.steps[n.steps.length - 1], index: n.steps.length - 1, inFiles: [], type: 'shiro', saver: true, hint: '', prevZip: 'stage_07.zip', progress: '', brief: 'b' });
 assert(lastPr.includes('build_project.py zip'));
 console.log('test_shiro_stages OK');
