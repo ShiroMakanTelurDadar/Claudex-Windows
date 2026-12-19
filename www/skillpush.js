@@ -49,8 +49,12 @@
       for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
       await fs.writeB64(path, btoa(bin), off > 0);
     }
-    return { path, name: safe, size: u8.length };
+    return { path, name: safe, size: u8.length, ver: await RC.skillVersionFromBytes(u8) };   // ver = versi dari ISI file ('' kalau tidak terbaca)
   }
+  // Pemeriksaan ulang versi dari isi file (nama file server bisa kasar, mis. "v2"): paling sering tiap 6 jam per skill
+  const PROBE_MS = 6 * 3600 * 1000;
+  const probeDue = (e) => !e || !e.probeAt || Date.now() - e.probeAt > PROBE_MS;
+  const markProbe = (skill) => { const o = readLog(); if (o[skill]) { o[skill].probeAt = Date.now(); writeLog(o); } };
 
   // Pasang ke satu akun. Mengembalikan { ok, kind, msg } dengan kind: ok | has | loggedout | busy | fail
   // v2.10: tidak ada lagi hapus-dulu. Selalu buka daftar Plugins dulu (command 'update'): kalau skill itu sudah ada di akun, ketuk
@@ -88,7 +92,7 @@
     let chosen = null;
     const okSet = new Set();   // akun yang sudah terpasang di sesi popup ini (tidak diulang)
     const startB = el('button', { type: 'button', class: 'btn sm rb', text: 'Pasang' });
-    const fileVer = () => (chosen ? RC.skillVersionFromFile(chosen.name) : '');
+    const fileVer = () => (chosen ? (chosen.ver || RC.skillVersionFromFile(chosen.name)) : '');   // isi file menang atas nama file
     const skillOf = () => (chosen ? RC.skillNameFromFile(chosen.name) : '');
     // Akun terpilih yang perlu update (versi file lebih tinggi dari yang tercatat). Tombol berubah jadi "Update" kalau ada.
     const updList = () => (chosen ? accounts.filter((a) => pool.includes(a.id) && !okSet.has(a.id) && needsUpdate(skillOf(), a.name, fileVer())) : []);
@@ -159,7 +163,7 @@
       if (typeof checking !== 'undefined' && checking) { toast('Sedang mengecek akun, tunggu sebentar.'); return; }
       if (R().isRunning && R().isRunning()) { toast('Ada proyek estafet yang berjalan. Tunggu atau hentikan dulu.', 5000); return; }
       const skillName = RC.skillNameFromFile(chosen.name) || 'shirovideo';
-      const ver = RC.skillVersionFromFile(chosen.name);
+      const ver = fileVer();
       // v2.10: bandingkan nama file baru dengan catatan; akun yang versinya sama/lebih lama dibatalkan
       const skipSet = new Set(); const skipLines = [];
       for (const a of list) { const d = decide(skillName, a.name, ver); if (d.act === 'skip') { skipSet.add(a.id); skipLines.push(`${shortName(a.name)}: dibatalkan, ${d.why}`); } }
@@ -216,6 +220,11 @@
         if (d.act !== 'skip') list.push({ a, upd: d.act === 'update' });
       }
       if (list.length) todo.push({ s, name, ver, list });
+      else if ((!ver || !/\./.test(ver)) && probeDue(e)) {
+        // Nama file tanpa versi desimal (mis. "shirovideo-v2.skill") tidak bisa dibandingkan dengan benar: unduh dan baca VERSION di dalamnya
+        const all = accounts.filter((a) => !(a.check && a.check.state === 'loggedout')).map((a) => ({ a, upd: true }));
+        if (all.length) todo.push({ s, name, ver, list: all, probe: true });
+      }
     }
     if (!todo.length) return info(L.skills.length ? 'Semua skill sudah terpasang di akun yang sudah login.' : 'Paketmu tidak memuat skill.');
     if (typeof checking !== 'undefined' && checking) return info('Sedang mengecek akun. Coba lagi sebentar lagi.', true);
@@ -243,7 +252,13 @@
         lines.push(`${t.name}${t.ver ? ' v' + t.ver : ''}: mengunduh...`); show();
         const r = await P.skillFile(t.s.name);
         if (!r.ok) { lines[lines.length - 1] = `${t.name}: gagal mengunduh (${r.err})`; fails += t.list.length; show(); continue; }
-        lines[lines.length - 1] = `${t.name}${t.ver ? ' v' + t.ver : ''}: terunduh`;
+        // Versi dari ISI file menang atas nama file. Putuskan ulang per akun dengan versi itu.
+        const real = await RC.skillVersionFromBytes(r.bytes);
+        if (real) t.ver = real;
+        lines[lines.length - 1] = `${t.name}${t.ver ? ' v' + t.ver : ''}: terunduh${real && real !== RC.skillVersionFromFile(r.file) ? ' (versi dibaca dari isi file; nama file: ' + r.file + ')' : ''}`;
+        if (t.probe) markProbe(t.name);
+        t.list = t.list.filter((it) => { const d = RC.skillDecide(readLog()[t.name], it.a.name, t.ver); it.upd = d.act === 'update'; return d.act !== 'skip'; });
+        if (!t.list.length) { lines.push(`  semua akun sudah v${t.ver || '?'} atau lebih baru`); show(); continue; }
         const saved = await saveFile(new File([r.bytes], r.file, { type: 'application/octet-stream' }));
         let allOk = true;
         for (let i = 0; i < t.list.length; i++) {
@@ -264,6 +279,5 @@
     } finally { busy = false; checking = false; closeB.textContent = 'Tutup'; }
     return { started: true, ok: !fails && !cancelReq, msg: '' };
   }
-
   window.SkillPush = { open, auto, installOne, saveFile };
 })();
