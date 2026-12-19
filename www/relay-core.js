@@ -1088,6 +1088,16 @@
     const m = VER_TAIL_RE.exec(stripExt(name));
     return m ? m[2].replace(/[_-]/g, '.') : '';
   }
+  // Versi SEBENARNYA dari isi file skill: entri VERSION di akar zip (atau satu folder di bawahnya). '' kalau tidak ada / bukan angka / bukan zip.
+  // Nama file bisa menyesatkan (mis. server mengirim "shirovideo-v2.skill" padahal isinya 2.16), jadi isi file menang.
+  async function skillVersionFromBytes(u8) {
+    try {
+      const ent = zipEntries(u8).filter((e) => /^(?:[^\/]+\/)?VERSION$/.test(e.name)).sort((a, b) => a.name.length - b.name.length)[0];
+      if (!ent) return '';
+      const t = new TextDecoder('utf-8').decode(await zipRead(u8, ent)).trim();
+      return /^\d+(?:\.\d+)*$/.test(t) ? t : '';
+    } catch (_) { return ''; }
+  }
   // Bandingkan versi "2.10" vs "2.9": 1 kalau a lebih tinggi, -1 kalau lebih rendah, 0 sama. null kalau salah satu kosong.
   function cmpVersion(a, b) {
     if (!a || !b) return null;
@@ -1122,6 +1132,7 @@
     const tx = String(r.text || '');
     if (st === 'skill-ok') return { kind: 'ok', label: 'terpasang', detail: tx.slice(0, 100), retryUrl: false };
     if (st === 'skill-has') return { kind: 'has', label: 'sudah ada', detail: '', retryUrl: false };
+    if (st === 'skill-unsure') return { kind: 'unsure', label: 'belum pasti', detail: tx.replace(/^why:/, '').slice(0, 140), retryUrl: false };
     if (st === 'loggedout') return { kind: 'loggedout', label: 'belum login', detail: '', retryUrl: false };
     return { kind: 'fail', label: 'gagal', detail: tx.replace(/^why:/, '').slice(0, 140), retryUrl: /why:skill-no-upload/.test(tx) };
   }
@@ -1435,7 +1446,7 @@
     renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
-    skillNameFromFile, skillVersionFromFile, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
+    skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
     buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
