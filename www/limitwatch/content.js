@@ -192,6 +192,13 @@
   // claude.ai menulis "Uploading..." di kartu lampiran dan "Uploading 8s" di bawah pesan yang sudah dikirim. Selama itu chat BELUM
   // terbentuk di server: jangan dianggap gagal, dan aplikasi tidak menghitung waktunya ke batas sesi (pesan 'upload').
   const UPLOAD_MAX_MS = 60 * 60 * 1000;
+  // Batas MACET (bukan batas total): unggahan kecil yang tidak selesai dalam beberapa menit dianggap tersangkut di server claude.ai.
+  // 4 menit + 90 detik per MB (tertinggi 25 menit). 3 png + 1 txt kecil = sekitar 5 menit, bukan 60 menit.
+  let UPLOAD_BYTES = 0;
+  const upStallMs = () => Math.min(25 * 60 * 1000, 4 * 60 * 1000 + 90 * 1000 * (UPLOAD_BYTES / 1048576));
+  const upStallTxt = () => Math.round(upStallMs() / 60000) + ' menit';
+  // Sinyal yang membuat halaman dianggap \"masih mengunggah\" (untuk log: apa persisnya yang menahan)
+  const upSignals = () => `teks=${uploadingText() || '-'} progressbar=${document.querySelectorAll('[role=\"progressbar\"]').length} loading=${document.querySelectorAll('[data-testid*=\"upload\" i][data-state=\"loading\"]').length}`;
   const UPLOAD_TEXT_RE = /^(uploading|mengunggah|sedang mengunggah)( files?| attachments?| lampiran)?\s*(\.{2,}|…)?\s*(\d+\s*(h|j|m|s|d|mnt)\s*)*$/i;
   const UPLOAD_SKIP = '[contenteditable="true"], textarea, [data-testid="user-message"], [class*="font-claude-message"], [class*="font-claude-response"]';
   function uploadingText() {
@@ -215,7 +222,7 @@
     logUp('unggah-mulai', { tahap: stage });
     UP.timer = setInterval(() => {
       send({ type: 'upload', on: true });
-      if (++UP.n % 3 === 0) logUp('unggah-jalan', { tahap: UP.stage, detik: upSecs(), status: uploadingText() || 'memproses lampiran' });
+      if (++UP.n % 3 === 0) logUp('unggah-jalan', { tahap: UP.stage, detik: upSecs(), batasDetik: Math.round(upStallMs() / 1000), status: uploadingText() || 'memproses lampiran', sinyal: upSignals() });
     }, 10000);
   }
   function uploadEnd(hasil) {
@@ -228,13 +235,13 @@
   async function waitUploadDone(stage) {
     if (!isUploading()) return true;
     uploadBegin(stage);
-    const end = Date.now() + UPLOAD_MAX_MS;
+    const end = Date.now() + upStallMs();
     let quiet = 0;   // harus hilang dua kali berturut-turut: teksnya bisa berkedip saat halaman digambar ulang
     while (quiet < 2 && Date.now() < end) {
       await sleep(1000);
       quiet = isUploading() ? 0 : quiet + 1;
     }
-    uploadEnd(quiet >= 2 ? 'selesai' : 'lebih dari 60 menit');
+    uploadEnd(quiet >= 2 ? 'selesai' : 'macet lebih dari ' + upStallTxt());
     return quiet >= 2;
   }
 
@@ -719,6 +726,7 @@
   async function attachFiles(files) {
     // Halaman chat harus sudah siap (kolom chat ada) sebelum mencari input file; kalau terlalu cepat, input belum dibuat
     phase('unggah:tunggu-halaman');
+    UPLOAD_BYTES = files.reduce((n, f) => n + (f.size || 0), 0);
     const attachEnd = Date.now() + ATTACH_TOTAL_MS;
     const attLeft = (cap) => Math.max(5000, Math.min(cap, attachEnd - Date.now()));   // sisa jatah total; waitFor tetap kembali begitu kondisi terpenuhi
     if (!(await waitFor(composer, attLeft(5 * 60 * 1000), 300))) { attachDiag = 'composer-tidak-ada'; return 'no-file-input'; }
@@ -777,13 +785,13 @@
       }
       if (viaInput()) used = 'input'; else { dropOnto(); used = 'drop'; }
       // Tunggu LAMA sampai kartu tampil: unggahan lambat bukan gagal. Jangan menjatuhkan file lagi selama menunggu (menggandakan lampiran).
-      shown = !!(await waitFor(seen, attLeft(ATTACH_WAIT_MS), 500));
+      shown = !!(await waitFor(seen, attLeft(Math.min(ATTACH_WAIT_MS, upStallMs())), 500));
       if (!shown && used === 'input') { dropOnto(); shown = !!(await waitFor(seen, attLeft(120000), 500)); }
       attachDiag = `putaran=${round + 1} cara=${used} input=${document.querySelectorAll('input[type="file"]').length} tombol=${attachBtn() ? 1 : 0}`;
     }
     if (!shown) return fileInput() ? 'upload-not-shown' : 'no-file-input';
     phase('unggah:gelombang-' + (Math.floor(bi / WAVE) + 1));
-    await waitFor(attachIdle, attLeft(ATTACH_WAIT_MS), 500);   // gelombang ini selesai diunggah dulu
+    if (!(await waitFor(attachIdle, attLeft(Math.min(ATTACH_WAIT_MS, upStallMs())), 500))) { logUp('unggah-macet', { tahap: 'gelombang-' + (Math.floor(bi / WAVE) + 1), batas: upStallTxt(), sinyal: upSignals() }); return 'upload-stalled'; }   // gelombang ini selesai diunggah dulu; macet = gagal, aplikasi coba ulang di chat baru
     await sleep(hasImg ? 700 : 400);
       return '';
       })();
@@ -792,7 +800,7 @@
     const hasImg = hasImgAll;
     // Kartu lampiran tampil: beri waktu selesai mengunggah
     phase('unggah:tunggu-kartu');
-    await waitFor(attachIdle, attLeft(ATTACH_WAIT_MS), 500);
+    if (!(await waitFor(attachIdle, attLeft(Math.min(ATTACH_WAIT_MS, upStallMs())), 500))) { logUp('unggah-macet', { tahap: 'akhir', batas: upStallTxt(), sinyal: upSignals() }); return 'upload-stalled'; }
     await sleep(hasImg ? 700 : 300);   // gambar tampil sebagai thumbnail tanpa teks nama; tombol kirim yang menunggu lampiran selesai diurus typeAndSend
     return '';
   }
@@ -989,7 +997,7 @@
         // Pesan terkirim tetapi lampiran masih diunggah ("Uploading 8s"): semua hitungan diam / gagal ditunda
         if (isUploading() && !limitText() && !isLoggedOut()) {
           uploadBegin('sesudah-kirim');
-          if (Date.now() - UP.t0 > UPLOAD_MAX_MS) { uploadEnd('lebih dari 60 menit'); return { outcome: 'fail', text: 'why:upload-too-slow ' + where() }; }
+          if (Date.now() - UP.t0 > upStallMs()) { logUp('unggah-macet', { tahap: 'sesudah-kirim', batas: upStallTxt(), sinyal: upSignals() }); uploadEnd('macet lebih dari ' + upStallTxt()); return { outcome: 'fail', text: 'why:upload-stalled ' + where() }; }
           phase('unggah:menunggu');
           started = lastChange = Date.now();
           idleSince = 0;
@@ -1171,7 +1179,7 @@
       if (SKILL_OK_RE.test(alerts)) return { outcome: 'skill-ok', text: alerts.slice(0, 120) };
       if (onUploadPage && !isUploadPath() && !dlg.length) return { outcome: 'skill-ok', text: 'halaman pindah setelah unggah: ' + location.pathname.slice(0, 40) };
       if (!onUploadPage && !already && hasName() && !dlg.length) return { outcome: 'skill-ok', text: 'nama skill tampil di daftar' };
-      if (already && sawDialog && !dlg.length) return { outcome: 'skill-ok', text: 'dialog selesai tanpa galat (belum bisa dipastikan versinya)' };
+      if (already && sawDialog && !dlg.length) return { outcome: 'skill-unsure', text: 'dialog tertutup tanpa pesan sukses; versi baru BELUM terbukti terpasang' };   // dulu dilaporkan skill-ok (positif palsu)
     }
     if (errTxt) return { outcome: 'fail', text: 'why:skill-error ' + errTxt, cards: diag() };
     {
@@ -1716,6 +1724,5 @@
     startPasteWatcher();
     if (help.answer) startAnswerWatcher();
   }
-
   main().catch((e) => { send({ type: 'hello', url: location.href, title: 'error: ' + ((e && e.message) || e), challenge: false }); });
 })();
