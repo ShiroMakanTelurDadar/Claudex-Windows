@@ -1050,12 +1050,14 @@
   // Tanpa API resmi: halaman Skills dibuka, tombol unggah ditekan, file .skill dipasang ke input file, lalu hasilnya dicek dari teks halaman.
   // Selector dibuat longgar (teks tombol), dan kalau gagal, daftar tombol yang terlihat ikut dilaporkan supaya mudah disesuaikan.
   const SKILL_ERR_RE = /already exists|sudah ada|duplicate|invalid|not a valid|failed to|couldn.t|could not|too large|terlalu besar|something went wrong|gagal|unsupported|not allowed|upgrade/i;
+  const SKILL_UPD_RE = /updated|new version|version (was )?(uploaded|added|created|saved)|diperbarui|versi baru|berhasil/i;
   const SKILL_OK_RE = /uploaded|added|installed|created|berhasil|ditambahkan|terpasang/i;
   async function installSkill0(help, update, inplace) {
-    const name = String(help.expect || 'shirovideo').toLowerCase();
+    // help.expect boleh memuat beberapa judul dipisah "|" (judul tampilan di claude.ai lebih dulu, nama dari file sebagai cadangan)
+    const names = String(help.expect || 'shirovideo').split('|').map((x) => normName(x)).filter(Boolean);
     const force = help.baitCmd === 'force';
     const pageText = () => ((document.body && document.body.innerText) || '').toLowerCase();
-    const hasName = () => pageText().includes(name);
+    const hasName = () => { const t = normName(pageText()); return names.some((n) => t.includes(n)); };   // judul di claude.ai berbeda ejaan: "Laporan akademik" vs laporan-akademik
     const clickable = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const labelTxt = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickBy = (re) => { const b = clickable().find((x) => re.test(labelTxt(x))); if (!b) return false; try { b.click(); } catch (_) { return false; } return true; };
@@ -1160,7 +1162,7 @@
 
     phase('skill:tunggu');
     const end = Date.now() + 150000;   // unggahan besar kadang lama (toast "Uploading...")
-    let sawDialog = false, clicked = 0, errTxt = '';
+    let sawDialog = false, clicked = 0, errTxt = '', closedAt = 0;
     while (Date.now() < end) {
       await sleep(1000);
       const dlg = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter(vis);
@@ -1176,10 +1178,13 @@
         const b = [...dlg[0].querySelectorAll('button')].filter(vis).find((x) => isOn(x) && /^(upload|install|add|confirm|save|continue|create|unggah|pasang|simpan|lanjut)\b/i.test(labelTxt(x)));
         if (b) { try { b.click(); clicked++; } catch (_) {} await sleep(1500); continue; }
       }
-      if (SKILL_OK_RE.test(alerts)) return { outcome: 'skill-ok', text: alerts.slice(0, 120) };
+      // Update di tempat: kata longgar (uploaded/added/created) bisa muncul dari kartu file atau toast lama sebelum versi baru benar-benar tersimpan.
+      // Sukses hanya diakui bila tombol konfirmasi sudah kita tekan dan toast menyebut update / versi baru; selain itu lanjut menunggu, lalu 'skill-unsure'.
+      if (inplace) { if (clicked >= 1 && !dlg.length && SKILL_UPD_RE.test(alerts)) return { outcome: 'skill-ok', text: alerts.slice(0, 120) }; }
+      else if (SKILL_OK_RE.test(alerts)) return { outcome: 'skill-ok', text: alerts.slice(0, 120) };
       if (onUploadPage && !isUploadPath() && !dlg.length) return { outcome: 'skill-ok', text: 'halaman pindah setelah unggah: ' + location.pathname.slice(0, 40) };
       if (!onUploadPage && !already && hasName() && !dlg.length) return { outcome: 'skill-ok', text: 'nama skill tampil di daftar' };
-      if (already && sawDialog && !dlg.length) return { outcome: 'skill-unsure', text: 'dialog tertutup tanpa pesan sukses; versi baru BELUM terbukti terpasang' };   // dulu dilaporkan skill-ok (positif palsu)
+      if (already && sawDialog && !dlg.length && (clicked < 1 || (closedAt = closedAt || Date.now()) < Date.now() - 6000)) return { outcome: 'skill-unsure', text: 'dialog tertutup tanpa pesan sukses; versi baru BELUM terbukti terpasang' };   // dulu dilaporkan skill-ok (positif palsu)
     }
     if (errTxt) return { outcome: 'fail', text: 'why:skill-error ' + errTxt, cards: diag() };
     {
@@ -1196,12 +1201,12 @@
   // Kalau baris tidak ada, tidak ada yang dihapus dan pemasangan lanjut (skill belum pernah terpasang di akun itu).
   const normName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   async function deleteOldSkill(help) {
-    const want = normName(help.expect || 'shirovideo');
+    const wants = String(help.expect || 'shirovideo').split('|').map((x) => normName(x)).filter(Boolean);
     const lbl = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const ownText = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
     const titles = () => [...document.querySelectorAll('a, h1, h2, h3, h4, h5, p, span, div')]
-      .filter((e) => vis(e) && !e.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') && normName(ownText(e)) === want);
+      .filter((e) => vis(e) && !e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]') && wants.includes(normName(ownText(e))));
     const pageLen = () => ((document.body && document.body.innerText) || '').length;
     const errNow = () => { const al = [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [class*="toast" i]')].filter(vis).map(txt).join(' '); return SKILL_ERR_RE.test(al) ? al.slice(0, 160) : ''; };
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
@@ -1269,13 +1274,13 @@
   // Skill tidak ada di daftar: { absent: true } (pemanggil memasang biasa). Tombol tidak ketemu: gagal dengan daftar tombol yang terlihat.
   const NEWVER_RE = /(upload|unggah)\s+(a\s+)?(new|newer|baru)\s+(version|versi)|(upload|unggah)\s+(version|versi)\s+(baru)|new version|versi baru/i;
   async function openNewVersion(help) {
-    const want = normName(help.expect || 'shirovideo');
+    const wants = String(help.expect || 'shirovideo').split('|').map((x) => normName(x)).filter(Boolean);
     const lbl = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const ownText = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
     // v2.10b: judul boleh sedikit berbeda dari nama skill (huruf besar, akhiran pendek), dan tidak boleh berasal dari sidebar (judul chat)
     const titles = () => [...document.querySelectorAll('a, h1, h2, h3, h4, h5, p, span, div')]
-      .filter((e) => { if (!vis(e) || e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]')) return false; const n = normName(ownText(e)); return n === want || (n.startsWith(want) && n.length <= want.length + 12); });
+      .filter((e) => { if (!vis(e) || e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]')) return false; const n = normName(ownText(e)); return wants.some((w) => n === w || (n.startsWith(w) && n.length <= w.length + 12)); });
     const pageLen = () => ((document.body && document.body.innerText) || '').length;
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
     const diag = () => 'tombol: ' + clickables().map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
@@ -1295,7 +1300,7 @@
     };
     // Titik tiga kadang baru muncul saat baris disentuh (hover) atau diklik. Tombol yang label-nya memuat nama skill dipilih lebih dulu
     // (mis. "More options for Shirovideo"), supaya tidak salah baris.
-    const labeledMore = () => clickables().find((b) => { const l = lbl(b); return l && MORE_RE.test(l) && normName(l).includes(want); });
+    const labeledMore = () => clickables().find((b) => { const l = lbl(b); return l && MORE_RE.test(l) && wants.some((w) => normName(l).includes(w)); });
     const hover = (t) => {
       let n = t;
       for (let i = 0; i < 5 && n && n !== document.body; i++, n = n.parentElement) {
@@ -1374,6 +1379,12 @@
   }
 
   async function installSkill(help) {
+    // Hapus skill (v2.18): hanya baris yang judulnya persis sama dengan nama skill; tidak memasang apa pun
+    if (help.baitCmd === 'remove') {
+      const o = await deleteOldSkill(help);
+      if (o.stop) return o.stop;
+      return /dihapus/.test(o.note || '') ? { outcome: 'skill-removed', text: o.note } : { outcome: 'skill-none', text: o.note || '' };
+    }
     const update = help.baitCmd === 'update';
     if (!update) return installSkill0(help, false, false);
     const o = await openNewVersion(help);
