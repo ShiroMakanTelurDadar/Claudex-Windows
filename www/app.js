@@ -1673,6 +1673,8 @@ const BAIT_WHY = {
   'no-response': 'pesan terkirim tapi Claude tidak membalas dan tidak ada popup limit',
   timeout: 'halaman tidak melapor (timeout)',
   silent: 'halaman diam 4 menit (tidak ada laporan sama sekali)',
+  'upload-stalled': 'unggahan lampiran macet di claude.ai, dicoba ulang di chat baru',
+  'attach-upload-stalled': 'unggahan lampiran macet di claude.ai, dicoba ulang di chat baru',
 };
 function baitWhy(text) {
   const m = /^why:(\S+)(.*)$/.exec(text || '');
