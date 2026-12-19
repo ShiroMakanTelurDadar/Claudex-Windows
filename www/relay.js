@@ -335,14 +335,15 @@
     const out = RC.pickOutputs(dl);
     const fin = dl.filter((d) => d.zip && String(d.name).toLowerCase().startsWith(base)).pop();
     const prev = ckptOf(job, step);
-    let progressed = false;
+    let progressed = false, ckptStored = false, ho = null;
     if (out.checkpoint) {
-      const ho = out.lanjut ? RC.parseHandoff(await fs.read(out.lanjut.path)) : null;
+      ho = out.lanjut ? RC.parseHandoff(await fs.read(out.lanjut.path)) : null;
       const done = ho && ho.ok ? ho.done : -1;
       const before = prev ? prev.done : (job.skillDone || 0);
       if (done < 0 || done >= before) {   // jangan pernah mundur ke checkpoint yang lebih lama
         progressed = done < 0 ? !prev || prev.size !== out.checkpoint.size : done > before;
         await g().projMove({ from: out.checkpoint.path, to: jp(job.name, 'Out/' + CKPT) });
+        ckptStored = true;
         job.ckpt = { step: step.id, done: done < 0 ? before : done, size: out.checkpoint.size };
         if (done >= 0) job.skillDone = done;
         await logEv(job.name, 'checkpoint', { done, size: out.checkpoint.size });
@@ -358,7 +359,29 @@
     }
     for (const d of dl) if (d !== fin && !keep.has(d)) await fs.del(d.path).catch(() => {});
     if (fin) job.lastZipSize = fin.size || 0;
-    return { final: !!fin, progressed };
+    // Skill sudah menuntaskan tahap ini tetapi chat tidak menampilkan stage_NN.zip (hanya checkpoint + file hasil): checkpoint = zip tahap.
+    let promoted = false;
+    if (!fin && ckptStored && stageSkillsDone(step, out, ho)) {
+      try {
+        const u8 = await readBytes(jp(job.name, 'Out/' + CKPT));
+        if (u8 && u8.length > 20) {
+          await writeBytes(jp(job.name, 'Out/' + step.zip), u8);
+          job.lastZipSize = u8.length; promoted = true;
+          await logEv(job.name, 'zip-dari-ckpt', { tag: step.id, size: u8.length });
+        }
+      } catch (e) { await logEv(job.name, 'zip-err', { msg: String((e && e.message) || e) }); }
+    }
+    return { final: !!fin || promoted, progressed };
+  }
+  // Tahap aplikasi dianggap tuntas bila: tahap jeda punya KEBUTUHAN_ASET, atau semua id skill tahap ini [x]/[-] di tabel LANJUT_DI_AKUN_LAIN.
+  function stageSkillsDone(step, out, ho) {
+    if (step && step.gate) return !!out.aset;
+    const ids = (step && step.skillIds) || [];
+    if (!ids.length || !ho || !ho.ok) return false;
+    const mark = {};
+    for (const r of ho.rows || []) { const m = /^\[([x\-])\]\s+(\S+)/i.exec(r); if (m) mark[m[2].toLowerCase()] = m[1].toLowerCase(); }
+    const seen = ids.filter((id) => mark[id.toLowerCase()] !== undefined);
+    return seen.length > 0 && seen.every((id) => mark[id.toLowerCase()] === 'x' || mark[id.toLowerCase()] === '-');
   }
 
   async function promptFor(job, cur) {
