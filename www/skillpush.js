@@ -5,6 +5,7 @@
   'use strict';
   const RC = window.RelayCore;
   const R = () => window.Relay;
+  const tr = (level, msg, data) => { try { window.SkillTrace.log(level, msg, data); } catch (_) {} };
   const g = () => (typeof P !== 'undefined' && P.GeckoBrowser) || null;
   const SKILL_DIR = '_skill';
   // Alamat unggah langsung dicoba dulu (tanpa klik Add > Upload plugin). Kalau tombol/input unggah tidak ketemu di sana
@@ -48,6 +49,7 @@
   };
   const noteInstall = (skill, accName, ver, fileName, kept) => {
     const o = readLog(); const e = o[skill] || { at: 0, accounts: [] };
+    tr('warn', `CATATAN DITULIS: "${skill}" ditandai terpasang di "${accName}"`, { versi: ver || '', file: fileName || '', tanpaUnggah: !!kept, sebelum: (e.accVer || {})[accName] });
     e.at = Date.now(); if (!e.accounts.includes(accName)) e.accounts.push(accName);
     e.accVer = e.accVer || {};
     if (kept) { if (!(accName in e.accVer)) e.accVer[accName] = ''; o[skill] = e; writeLog(o); return; }   // 'sudah ada': tidak ada unggahan, versi tercatat tidak boleh naik
@@ -105,8 +107,20 @@
     const G = g();
     if (cancelReq) return { ok: false, kind: 'fail', msg: 'dibatalkan' };
     let res;
-    try { res = await G.bait({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'update', expect: expectOf(skillName), uploads: [file.path], timeoutMs: TIMEOUT + 90000 }); }
-    catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
+    try { window.SkillTrace.setAccount(shortName(a.name)); } catch (_) {}
+    const same = accounts.filter((x) => x.name === a.name).length;
+    if (same > 1) tr('warn', `Ada ${same} akun bernama "${a.name}". Catatan disimpan per NAMA, jadi akun-akun ini tercampur.`);
+    tr('info', 'Mulai akun', { id: a.id, nama: a.name, skill: skillName, file: file.name, judulDicari: expectOf(skillName), catatan: readLog()[skillName] || null });
+    const run = async (o) => {
+      tr('info', `Buka sesi: command=${o.command}`, { url: o.url });
+      let r;
+      try { r = await G.bait(o); } catch (e) { r = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
+      const v = RC.skillVerdict(r);
+      tr(v.kind === 'ok' ? 'ok' : 'err', `Hasil sesi: state=${r.state} -> ${v.label}`, { text: r.text, error: r.error, url: r.url, cards: r.cards });
+      if (r.diag) tr('info', 'Diagnostik sesi', r.diag);
+      return r;
+    };
+    res = await run({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'update', expect: expectOf(skillName), uploads: [file.path], timeoutMs: TIMEOUT + 90000 });
     const absentSnap = (res && res.cards) || '';
     if (!(res && res.state === 'fail' && /why:skill-absent/.test(String(res.text || '')))) {
       const v = RC.skillVerdict(res);
@@ -115,8 +129,7 @@
     let last = null;
     for (const url of SKILL_URLS) {
       if (cancelReq) return { ok: false, kind: 'fail', msg: 'dibatalkan' };
-      try { res = await G.bait({ accountId: a.id, url, mode: 'skill', command: 'force', expect: expectOf(skillName), uploads: [file.path], timeoutMs: TIMEOUT }); }
-      catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
+      res = await run({ accountId: a.id, url, mode: 'skill', command: 'force', expect: expectOf(skillName), uploads: [file.path], timeoutMs: TIMEOUT });
       last = res;
       const v = RC.skillVerdict(res);
       if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, { cards: ((v.kind === 'fail' && absentSnap ? 'DAFTAR PLUGINS (skill tidak ketemu di sana): ' + absentSnap + ' || ' : '') + (res.cards || '')).slice(0, 900) });
@@ -265,6 +278,7 @@
         el('button', { type: 'button', class: 'btn-g rb', text: 'Pilih file .skill', onclick: () => fileIn.click() }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'Buang file', onclick: async () => { if (busy) return; await dropFile(); okSet.clear(); toast('File sementara dihapus.'); } }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'List skill', onclick: showList }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Log proses', onclick: () => { try { window.SkillTrace.open(); } catch (_) {} } }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'Hapus skill', onclick: () => { if (busy) return; openRemove(skillOf() || ''); } }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'Reset catatan', onclick: () => {
           if (busy) return;
@@ -298,6 +312,8 @@
       const lines = skipLines.slice();
       const show = () => { outEl.textContent = lines.join('\n'); };
       try {
+        try { await window.SkillTrace.start(`Pasang ${chosen.name} (versi ${ver || '?'}) ke ${list.length} akun`); } catch (_) {}
+        skipLines.forEach((l) => tr('info', l));
         for (let i = 0; i < list.length; i++) {
           const a = list[i];
           if (skipSet.has(a.id)) continue;
@@ -315,7 +331,7 @@
         else lines.push('', `Terpasang ${okSet.size}/${pool.length} akun. File sementara disimpan supaya bisa diulang untuk akun yang gagal (ketuk Pasang lagi), atau pasang manual lewat Plugins > Add > Upload plugin.`);
         if (okSet.size) lines.push('', `Cek hasil: di chat baru akun itu kirim "jalankan: cat /mnt/skills/user/${skillName}/VERSION" (harus ${ver || 'versi file'}). Kalau masih lama, buka claude.ai/plugins dan periksa apakah ada dua skill ${skillName} (hapus yang lama), lalu ketuk Reset catatan dan Pasang lagi.`);
         show();
-      } finally { busy = false; checking = false; describe(); }
+      } finally { busy = false; checking = false; describe(); try { window.SkillTrace.end(); } catch (_) {} }
     };
   }
 
@@ -372,6 +388,8 @@
     const show = () => { outEl.textContent = lines.join('\n'); };
     busy = true; cancelReq = false; checking = true;
     let fails = 0, done = 0;
+    try { await window.SkillTrace.start('Pasang otomatis dari paket'); } catch (_) {}
+    for (const t of todo) tr('info', `Rencana: ${t.name} v${t.ver || '?'}`, { akun: t.list.map((x) => `${x.a.name}${x.upd ? ' (update)' : ''}`), probe: !!t.probe });
     closeB.onclick = () => {
       if (busy) { cancelReq = true; closeB.textContent = 'Membatalkan...'; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) { /* abaikan */ } return; }
       m.remove();
@@ -407,7 +425,7 @@
       }
       lines.push('', cancelReq ? 'Dibatalkan.' : fails ? `Selesai: ${done} terpasang, ${fails} gagal. Ketuk Pasang skill di Control > Premium untuk mengulang.` : `Selesai: ${done} pemasangan berhasil.`);
       show();
-    } finally { busy = false; checking = false; closeB.textContent = 'Tutup'; }
+    } finally { busy = false; checking = false; closeB.textContent = 'Tutup'; try { window.SkillTrace.end(); } catch (_) {} }
     return { started: true, ok: !fails && !cancelReq, msg: '' };
   }
   window.SkillPush = { open, auto, installOne, saveFile, openRemove };
