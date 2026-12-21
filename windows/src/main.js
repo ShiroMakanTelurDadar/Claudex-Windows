@@ -337,6 +337,59 @@ async function runCheck({ accountId, url, timeoutMs }) {
   }
 }
 
+// ---------- Pemantau pemasangan skill (overlay di jendela utama). Hanya mengamati. ----------
+const skillTrace = (level, msg, data) => sendEvent('GeckoBrowser', 'skillTrace', { level: level || 'info', msg: String(msg || ''), data: data == null ? '' : data });
+const redact = (s) => String(s || '').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '<email>').replace(/"(access_token|token|sessionKey|secret)"\s*:\s*"[^"]*"/gi, '"$1":"<disensor>"');
+function watchSkill(r, win) {
+  const wc = win.webContents;
+  const st = { writes: 0, okUploads: 0, stopped: false, busy: false };
+  const reqs = new Map();
+  wc.on('did-navigate', (_e, url) => skillTrace('net', 'Navigasi', url));
+  wc.on('did-navigate-in-page', (_e, url, main) => { if (main) skillTrace('net', 'Navigasi (dalam halaman)', url); });
+  wc.on('did-fail-load', (_e, code, desc, url, main) => { if (main) skillTrace('err', 'Gagal memuat', { code, desc, url }); });
+  wc.on('render-process-gone', (_e, d) => skillTrace('err', 'Proses halaman mati', d));
+  // Jaringan: request tulis (bukan GET) ke API claude.ai adalah bukti apakah server benar-benar menerima unggahan
+  try {
+    wc.debugger.attach('1.3');
+    wc.debugger.on('message', (_e, method, p) => {
+      if (method === 'Network.requestWillBeSent') {
+        const q = p.request;
+        if (q.method === 'GET' || q.method === 'OPTIONS' || !/^https:\/\/claude\.ai\/(v1\/)?api\/|^https:\/\/claude\.ai\/v1\//.test(q.url)) return;
+        const u = new URL(q.url);
+        const item = { method: q.method, path: u.pathname, rel: /skill|plugin|upload|marketplace/i.test(u.pathname), status: 0 };
+        reqs.set(p.requestId, item);
+        if (item.rel) { st.writes++; skillTrace('net', `-> ${item.method} ${item.path}`); }
+      } else if (method === 'Network.responseReceived') {
+        const item = reqs.get(p.requestId);
+        if (item) item.status = p.response.status;
+      } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+        const item = reqs.get(p.requestId);
+        if (!item) return;
+        reqs.delete(p.requestId);
+        if (!item.rel) return;
+        const ok = method === 'Network.loadingFinished' && item.status >= 200 && item.status < 300;
+        if (ok && /upload|version/i.test(item.path)) st.okUploads++;
+        const done = (body) => skillTrace(ok ? 'net' : 'err', `<- ${item.status || p.errorText} ${item.method} ${item.path}`, redact(body).slice(0, 700));
+        wc.debugger.sendCommand('Network.getResponseBody', { requestId: p.requestId }).then((b) => done(b.base64Encoded ? '' : b.body)).catch(() => done(''));
+      }
+    });
+    wc.debugger.sendCommand('Network.enable').catch((e) => skillTrace('warn', 'Pemantau jaringan gagal', String(e)));
+  } catch (e) { skillTrace('warn', 'Pemantau jaringan gagal', String(e)); }
+  // Cuplikan langsung
+  st.shot = async () => {
+    if (st.busy || win.isDestroyed()) return;
+    st.busy = true;
+    try {
+      const img = await Promise.race([wc.capturePage(), sleep(3000).then(() => null)]);
+      if (img && !img.isEmpty()) sendEvent('GeckoBrowser', 'skillShot', { img: 'data:image/jpeg;base64,' + img.resize({ width: 900 }).toJPEG(60).toString('base64') });
+    } catch (_) { /* cuplikan tidak boleh menggagalkan sesi */ }
+    st.busy = false;
+  };
+  const timer = setInterval(st.shot, 1500);
+  st.stop = () => { clearInterval(timer); st.stopped = true; };
+  return st;
+}
+
 const UPLOAD_MAX_MS = 60 * 60 * 1000;   // waktu unggah tidak dihitung ke batas sesi, paling lama segini
 const uploadMs = (r) => Math.min(UPLOAD_MAX_MS, r.upTotal + (r.upStart ? now() - r.upStart : 0));
 // Kejadian dari halaman (unggah, kirim, balasan) langsung ditulis ke log proyek supaya terlihat saat masih berjalan
@@ -367,23 +420,29 @@ async function runBait({ accountId, url, mode, command, timeoutMs, uploads, expe
     const f = path.join(root, rel);
     try { if (fs.statSync(f).isFile()) r.uploads.push(f); } catch (_) { /* tidak ada */ }
   }
+  let watch = null;
   try {
     const win = hiddenWindow(accountId);
     r.win = win; r.wcId = win.webContents.id;
     ctxByWc.set(r.wcId, { role: 'hidden', accountId, run: r, win });
+    if (mode === 'skill') {
+      watch = watchSkill(r, win);
+      skillTrace('info', 'Sesi tersembunyi dibuka', { akun: accountId, partisi: partitionOf(accountId), url, command, file: r.uploads.map((f) => path.basename(f)) });
+      if (r.uploads.length !== (uploads || []).length) skillTrace('err', 'File unggahan tidak ditemukan di disk', uploads);
+    }
     // verify / continue / dump / collect: halaman di-refresh dulu. send / work / uploadtest / skill: chat baru, tidak perlu.
     setupSession(r, win.webContents, !['send', 'work', 'uploadtest', 'skill'].includes(mode));
     win.loadURL(url || 'https://claude.ai/new').catch(() => {});
     const start = now();
     await sleep(1000);
     for (;;) {
-      if (run !== r) return { state: 'fail', error: 'cancel' };
+      if (run !== r) { if (watch) watch.stop(); return { state: 'fail', error: 'cancel' }; }
       const t = now();
       const base = r.readyAt > 0 ? r.readyAt : start;
       const silent = !!r.mode && t - Math.max(base, diag.lastMsgAt) > 240000;
       const up = uploadMs(r);
       const expired = silent || t - base - up > timeoutMs || t - start - up > timeoutMs + 25000;
-      if (cancelFlag) { cancelFlag = false; closeRunWindow(r); run = null; return { state: 'fail', error: 'cancel' }; }
+      if (cancelFlag) { if (watch) watch.stop(); cancelFlag = false; closeRunWindow(r); run = null; return { state: 'fail', error: 'cancel' }; }
       if (r.bait.done || expired) {
         const b = r.bait;
         // Waktu habis / senyap SESUDAH prompt terkirim (fase kerja atau unduh) pada sesi skill (expect=shiro): Claude mungkin masih bekerja
@@ -398,12 +457,19 @@ async function runBait({ accountId, url, mode, command, timeoutMs, uploads, expe
           downloads: r.downloads.map((d) => ({ path: d.path, name: d.name, size: d.size, zip: d.zip })),
           diag: buildDiag(), view: 'window', upSec: Math.round(uploadMs(r) / 1000),
         };
+        if (watch) {
+          await sleep(1500);   // beri waktu respons jaringan terakhir dan gambar akhir
+          await watch.shot(); watch.stop();
+          skillTrace(res.state === 'skill-ok' && !watch.okUploads ? 'warn' : 'info', 'Ringkasan sesi', { hasil: res.state, requestTulis: watch.writes, unggahanDiterimaServer: watch.okUploads });
+          if (res.state === 'skill-ok' && !watch.okUploads) skillTrace('warn', 'MENCURIGAKAN: hasil "sukses" tetapi tidak terlihat request unggah yang dijawab 2xx');
+        }
         closeRunWindow(r); run = null;
         return res;
       }
       await sleep(100);
     }
   } catch (ex) {
+    if (watch) { skillTrace('err', 'Galat sesi', String((ex && ex.stack) || ex)); watch.stop(); }
     closeRunWindow(r); if (run === r) run = null;
     return { state: 'fail', text: 'why:error native ' + ex, error: String(ex) };
   }
@@ -439,6 +505,7 @@ function handleLw(wcId, msg) {
       }
       return undefined;
     case 'log':
+      if (bg && msg.ev === 'skill-trace') { const d = msg.data || {}; skillTrace(d.level, d.msg, d.data); return undefined; }
       if (bg) { trail(String(msg.ev || '')); projLog(r, msg.ev, msg.data); }
       return undefined;
     case 'phase':
