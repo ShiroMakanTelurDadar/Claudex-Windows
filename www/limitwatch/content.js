@@ -1052,6 +1052,14 @@
   const SKILL_ERR_RE = /already exists|sudah ada|duplicate|invalid|not a valid|failed to|couldn.t|could not|too large|terlalu besar|something went wrong|gagal|unsupported|not allowed|upgrade/i;
   const SKILL_UPD_RE = /updated|new version|version (was )?(uploaded|added|created|saved)|diperbarui|versi baru|berhasil/i;
   const SKILL_OK_RE = /uploaded|added|installed|created|berhasil|ditambahkan|terpasang/i;
+  // Pelacakan untuk overlay aplikasi: hanya mencatat, tidak mengubah alur
+  const sk = (msg, data, level) => { logUp('skill-trace', { msg, level: level || 'page', data }); };
+  const desc = (e) => {
+    if (!e) return null;
+    const s = (x) => String((x && (x.innerText || x.textContent)) || '').replace(/\s+/g, ' ').trim();
+    let row = e; for (let i = 0; i < 4 && row.parentElement && s(row).length < 40; i++) row = row.parentElement;
+    return { tag: e.tagName, label: ((e.getAttribute('aria-label') || '') + ' ' + s(e)).trim().slice(0, 60), sekitar: s(row).slice(0, 160) };
+  };
   async function installSkill0(help, update, inplace) {
     // help.expect boleh memuat beberapa judul dipisah "|" (judul tampilan di claude.ai lebih dulu, nama dari file sebagai cadangan)
     const names = String(help.expect || 'shirovideo').split('|').map((x) => normName(x)).filter(Boolean);
@@ -1073,10 +1081,12 @@
     const isUploadPath = () => /\/plugins\/new\/upload/i.test(location.pathname);
     const onUploadPage = isUploadPath();
     const already = inplace ? true : (update || onUploadPage ? false : hasName());   // inplace (v2.10): skill sudah ada dan kita mengunggah versi baru; tidak ada penghapusan
+    sk('Halaman siap', { url: location.href, judul: document.title, command: help.baitCmd, inplace: !!inplace, halamanUnggah: onUploadPage, sudahAda: already, namaDicari: names });
     if (already && !force && !inplace) return { outcome: 'skill-has', text: 'sudah terpasang' };
 
     const files = await readUploadFiles(help.uploads || []);
     if (typeof files === 'string') return { outcome: 'fail', text: 'why:skill-' + files + ' ' + where() };
+    sk('File terbaca', files.map((f) => ({ nama: f.name, byte: f.size })));
 
     phase('skill:tombol');
     // Halaman claude.ai/plugins: tombol "Add" (kanan atas) -> "Upload plugin". Kalau tombol Add tidak ada (tampilan sempit / halaman lain),
@@ -1150,6 +1160,7 @@
     }
 
     phase('skill:pasang');
+    sk('Penyerahan file', { dijatuhkan: dropped, adaInput: !!input, namaFileTampil: fileShown() });
     if (input && !dropped) {
       try {
         const dt = new DataTransfer();
@@ -1162,28 +1173,35 @@
 
     phase('skill:tunggu');
     const end = Date.now() + 150000;   // unggahan besar kadang lama (toast "Uploading...")
-    let sawDialog = false, clicked = 0, errTxt = '', closedAt = 0;
+    let sawDialog = false, clicked = 0, errTxt = '', closedAt = 0, lastState = '';
+    const won = (rule, text) => {
+      sk('SUKSES diakui lewat aturan: ' + rule, { klikKonfirmasi: clicked, dialogPernahMuncul: sawDialog, namaFileTampil: fileShown(), url: location.href, bukti: text }, clicked ? 'ok' : 'warn');
+      if (!clicked) sk('MENCURIGAKAN: dinyatakan sukses tanpa satu pun tombol konfirmasi ditekan', null, 'warn');
+      return { outcome: 'skill-ok', text };
+    };
     while (Date.now() < end) {
       await sleep(1000);
       const dlg = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter(vis);
       const alerts = [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [class*="toast" i]')].filter(vis).map(txt).join(' ');
       const dtxt = dlg.map(txt).join(' ');
       if (dlg.length) sawDialog = true;
+      const state = JSON.stringify({ path: location.pathname, dialog: dtxt.slice(0, 160), toast: alerts.slice(0, 200), fileTampil: fileShown(), tombolUpload: isOn(submitBtn()), klik: clicked });
+      if (state !== lastState) { lastState = state; sk('Keadaan halaman', state); }
       const bad = SKILL_ERR_RE.exec(alerts + ' ' + dtxt);
       if (bad) { errTxt = (alerts + ' ' + dtxt).slice(0, 200); break; }
       // Halaman unggah: setelah kartu file tampil, cari tombol "Upload" di bagian bawah dan tekan sekali, hanya kalau menyala. Tombol nonaktif tidak dihitung.
-      if (onUploadPage && clicked < 1 && fileShown() && isOn(submitBtn())) { try { submitBtn().click(); clicked++; } catch (_) {} await sleep(1500); continue; }
+      if (onUploadPage && clicked < 1 && fileShown() && isOn(submitBtn())) { try { sk('Klik tombol kirim', desc(submitBtn())); submitBtn().click(); clicked++; } catch (_) {} await sleep(1500); continue; }
       // Dialog konfirmasi (halaman Plugins biasa): tekan tombol utama yang aktif, maksimal dua kali
       if (!onUploadPage && dlg.length && clicked < 2) {
         const b = [...dlg[0].querySelectorAll('button')].filter(vis).find((x) => isOn(x) && /^(upload|install|add|confirm|save|continue|create|unggah|pasang|simpan|lanjut)\b/i.test(labelTxt(x)));
-        if (b) { try { b.click(); clicked++; } catch (_) {} await sleep(1500); continue; }
+        if (b) { try { sk('Klik konfirmasi dialog', desc(b)); b.click(); clicked++; } catch (_) {} await sleep(1500); continue; }
       }
       // Update di tempat: kata longgar (uploaded/added/created) bisa muncul dari kartu file atau toast lama sebelum versi baru benar-benar tersimpan.
       // Sukses hanya diakui bila tombol konfirmasi sudah kita tekan dan toast menyebut update / versi baru; selain itu lanjut menunggu, lalu 'skill-unsure'.
-      if (inplace) { if (clicked >= 1 && !dlg.length && SKILL_UPD_RE.test(alerts)) return { outcome: 'skill-ok', text: alerts.slice(0, 120) }; }
-      else if (SKILL_OK_RE.test(alerts)) return { outcome: 'skill-ok', text: alerts.slice(0, 120) };
-      if (onUploadPage && !isUploadPath() && !dlg.length) return { outcome: 'skill-ok', text: 'halaman pindah setelah unggah: ' + location.pathname.slice(0, 40) };
-      if (!onUploadPage && !already && hasName() && !dlg.length) return { outcome: 'skill-ok', text: 'nama skill tampil di daftar' };
+      if (inplace) { if (clicked >= 1 && !dlg.length && SKILL_UPD_RE.test(alerts)) return won('toast update', alerts.slice(0, 120)); }
+      else if (SKILL_OK_RE.test(alerts)) return won('toast cocok SKILL_OK_RE', alerts.slice(0, 120));
+      if (onUploadPage && !isUploadPath() && !dlg.length) return won('URL pindah dari halaman unggah', 'halaman pindah setelah unggah: ' + location.pathname.slice(0, 40));
+      if (!onUploadPage && !already && hasName() && !dlg.length) return won('nama skill ada di teks halaman', 'nama skill tampil di daftar');
       if (already && sawDialog && !dlg.length && (clicked < 1 || (closedAt = closedAt || Date.now()) < Date.now() - 6000)) return { outcome: 'skill-unsure', text: 'dialog tertutup tanpa pesan sukses; versi baru BELUM terbukti terpasang' };   // dulu dilaporkan skill-ok (positif palsu)
     }
     if (errTxt) return { outcome: 'fail', text: 'why:skill-error ' + errTxt, cards: diag() };
@@ -1287,7 +1305,7 @@
     const listSnap = () => { const m = document.querySelector('main') || document.body; return 'teks halaman: ' + String((m && m.innerText) || '').replace(/\s+/g, ' ').slice(0, 520); };
     const newVerItem = () => [...document.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div, span')]
       .filter((e) => vis(e) && NEWVER_RE.test(txt(e)) && txt(e).length < 60 && ![...e.children].some((c) => NEWVER_RE.test(txt(c))))[0];
-    const clickIt = (e) => { try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
+    const clickIt = (e) => { sk('Klik "Upload new version"', desc(e), 'warn'); try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
     const moreBtnNear = (t) => {
       for (let n = t.parentElement, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
         const bs = [...n.querySelectorAll('button, [role="button"]')].filter((b) => vis(b) && !b.contains(t) && !t.contains(b));
@@ -1317,6 +1335,7 @@
         return MORE_RE.test(l) || (!l && !!b.querySelector('svg')) || (!!b.querySelector('svg') && l.length < 3);
       });
       for (const b of cands.slice(0, 8)) {
+        sk('Coba SEMUA menu (bisa mengenai plugin lain)', desc(b), 'warn');
         try { b.click(); } catch (_) { continue; }
         await sleep(800);
         if (await waitFor(newVerItem, 2000, 250)) return clickIt(newVerItem());
@@ -1330,6 +1349,7 @@
       let mb = labeledMore() || moreBtnNear(t);
       if (!mb) { hover(t); await sleep(600); mb = labeledMore() || moreBtnNear(t); }
       if (!mb) return false;
+      sk('Klik menu titik tiga', desc(mb));
       try { mb.click(); } catch (_) { return false; }
       await sleep(900);
       if (!(await waitFor(newVerItem, 3500, 250))) { try { document.body.click(); } catch (_) {} return false; }
@@ -1359,6 +1379,7 @@
       }
     }
     const ts = titles();
+    sk(`Judul cocok di halaman: ${ts.length}`, { dicari: wants, cocok: ts.slice(0, 6).map(desc), url: location.href }, ts.length === 1 ? 'page' : 'warn');
     if (!ts.length) return { absent: true, snap: listSnap() };
     const t = ts[0];
     // (1) langsung, (2) menu titik tiga baris
@@ -1389,6 +1410,7 @@
     if (!update) return installSkill0(help, false, false);
     const o = await openNewVersion(help);
     if (o.stop) return o.stop;
+    sk('Jalur update', o.absent ? 'skill tidak ketemu di daftar' : 'tombol versi baru ditemukan lewat: ' + o.how);
     if (o.absent) return { outcome: 'fail', text: 'why:skill-absent ' + where(), cards: o.snap || '' };   // belum ada di akun ini: aplikasi memasang lewat halaman unggah
     await sleep(1200);   // dialog unggah versi baru terbuka
     const r = await installSkill0(help, true, true);
