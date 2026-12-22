@@ -143,11 +143,11 @@
 
   // ---------- Hapus skill tertentu dari akun (v2.18) ----------
   // Membuka claude.ai/plugins di sesi tersembunyi, mencari baris dengan judul PERSIS sama dengan nama skill (maksimal 3 baris kembar), titik tiga > Delete > setujui.
-  async function removeOne(a, skillName) {
+  async function removeOne(a, skillName, extra, key) {
     const G = g();
     if (cancelReq) return { ok: false, kind: 'fail', label: 'dibatalkan', detail: '' };
     let res;
-    try { res = await G.bait({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'remove', expect: Array.from(new Set([skillName, skillName.replace(/\s+/g, '-'), getTitle(skillName.replace(/\s+/g, '-'))].filter(Boolean))).join('|'), timeoutMs: TIMEOUT + 60000 }); }
+    try { res = await G.bait({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'remove', expect: expectOf(key || skillName.replace(/\s+/g, '-'), skillName, extra), timeoutMs: TIMEOUT + 60000 }); }
     catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
     const r = res || {}; const tx = String(r.text || '');
     if (r.error === 'busy') return { ok: false, kind: 'busy', label: 'sesi tersembunyi sibuk', detail: '' };
@@ -164,32 +164,75 @@
     if (!e.accounts.length) delete o[skill];
     writeLog(o);
   };
-  function openRemove(defName) {
+  // v2.20: sama seperti Pasang skill: skill dipilih dari FILE (nama dibaca dari SKILL.md), dari SERVER (daftar paket), atau dari catatan "List skill".
+  // Judul yang dicari = nama dari SKILL.md + nama server + nama file, persis seperti saat memasang. Akun dikerjakan satu per satu,
+  // ketuk dua kali untuk menghapus, tidak jalan bila ada proyek estafet / pengecekan akun.
+  function openRemove(def) {
     if (!ready()) { toast('Butuh APK terbaru.'); return; }
     if (!accounts.length) { toast('Tambahkan akun dulu.'); return; }
-    const nameIn = el('input', { type: 'text', class: 'afld', value: prettyName(defName || ''), placeholder: 'judul skill di claude.ai, mis. Laporan akademik', autocomplete: 'off', spellcheck: 'false' });
-    const outEl = el('pre', { class: 'rlog', text: 'Isi nama skill, pilih akun, lalu ketuk Hapus. Hanya skill dengan judul persis sama yang dihapus.' });
+    def = typeof def === 'string' ? { name: def, titles: [] } : (def || {});
+    let key = String(def.name || ''), extra = (def.titles || []).slice();
+    const nameIn = el('input', { type: 'text', class: 'afld', value: (extra[0] || prettyName(key)), placeholder: 'judul skill di claude.ai, mis. Laporan akademik', autocomplete: 'off', spellcheck: 'false' });
+    const outEl = el('pre', { class: 'rlog', text: 'Pilih file, skill dari server, atau ketik judul skill. Lalu pilih akun dan ketuk Hapus. Hanya skill dengan judul persis sama yang dihapus.' });
     let sel = accounts.filter((a) => !(a.check && a.check.state === 'loggedout')).map((a) => a.id);
     const poolEl = el('div', { class: 'rpool spool' });
-    const paint = () => poolEl.replaceChildren(...accounts.map((a) => {
-      const on = sel.includes(a.id); const out = a.check && a.check.state === 'loggedout';
-      return el('button', { type: 'button', class: `rchip ${on ? 'on' : ''}`, 'aria-pressed': on ? 'true' : 'false', onclick: () => { if (rbusy) return; armed = false; goB.textContent = 'Hapus'; sel = on ? sel.filter((x) => x !== a.id) : sel.concat(a.id); paint(); } },
-        el('span', { class: 'rnum', text: on ? '✓' : '' }), el('span', { class: 'rnm', text: shortName(a.name) + (out ? ' (belum login)' : '') }));
-    }));
     let rbusy = false, armed = false;
     const goB = el('button', { type: 'button', class: 'btn sm rb', text: 'Hapus' });
+    const disarm = () => { armed = false; goB.textContent = 'Hapus'; };
+    const paint = () => poolEl.replaceChildren(...accounts.map((a) => {
+      const on = sel.includes(a.id); const out = a.check && a.check.state === 'loggedout';
+      return el('button', { type: 'button', class: `rchip ${on ? 'on' : ''}`, 'aria-pressed': on ? 'true' : 'false', onclick: () => { if (rbusy) return; disarm(); sel = on ? sel.filter((x) => x !== a.id) : sel.concat(a.id); paint(); } },
+        el('span', { class: 'rnum', text: on ? '✓' : '' }), el('span', { class: 'rnm', text: shortName(a.name) + (out ? ' (belum login)' : '') }));
+    }));
     paint();
+    const pick = (k, titles, shown) => { key = k; extra = titles.filter(Boolean); nameIn.value = extra[0] || prettyName(k); disarm(); outEl.textContent = shown || ('Dipilih: ' + nameIn.value); };
+    const fileIn = el('input', { type: 'file', hidden: true, onchange: async (e) => {
+      const f = (e.target.files || [])[0]; e.target.value = '';
+      if (!f) return;
+      if (!SKILL_EXT_RE.test(f.name || '')) { toast('Pilih file .skill, .zip, atau .md.', 4000); return; }
+      try {
+        const u8 = new Uint8Array(await f.arrayBuffer());
+        const mt = await RC.skillMetaFromBytes(u8);
+        pick(RC.skillNameFromFile(f.name) || '', [mt.name], `File ${f.name}: nama di SKILL.md = ${mt.name || 'tidak terbaca'}. File TIDAK diunggah, hanya dibaca namanya.`);
+      } catch (err) { outEl.textContent = 'Gagal membaca file: ' + ((err && err.message) || err); }
+    } });
+    const fromServer = async () => {
+      const P = window.Premium;
+      if (!P || !P.skillList) { toast('Modul premium tidak tersedia.'); return; }
+      outEl.textContent = 'Memuat daftar skill dari server...';
+      const L = await P.skillList();
+      if (!L.ok) { outEl.textContent = L.err || 'Gagal membaca daftar skill.'; return; }
+      if (!L.skills.length) { outEl.textContent = 'Paketmu tidak memuat skill.'; return; }
+      outEl.replaceChildren(el('div', { class: 'hint2', text: 'Ketuk skill yang mau dihapus dari akun:' }), ...L.skills.map((s) => el('button', { type: 'button', class: 'btn-g rb', text: `${prettyName(s.name)} (${s.file})`, onclick: async () => {
+        const k = RC.skillNameFromFile(s.file) || s.name;
+        pick(k, [s.name], 'Membaca nama dari file server ...');
+        try { const r = await P.skillFile(s.name); if (r && r.ok) { const mt = await RC.skillMetaFromBytes(r.bytes); pick(k, [mt.name, s.name], `Dari server: ${s.file} · nama di SKILL.md = ${mt.name || 'tidak terbaca'}`); } else outEl.textContent = 'Dipilih: ' + nameIn.value + ' (file server tidak terunduh: ' + ((r && r.err) || '?') + '; pakai nama dari daftar)'; }
+        catch (_) { outEl.textContent = 'Dipilih: ' + nameIn.value + ' (pakai nama dari daftar server)'; }
+      } })));
+    };
+    const fromLog = () => {
+      const log = readLog(); const names = Object.keys(log).filter((k) => (log[k].accounts || []).length).sort((a, b) => log[b].at - log[a].at);
+      if (!names.length) { outEl.textContent = 'Belum ada catatan skill yang dipasang lewat aplikasi.'; return; }
+      outEl.replaceChildren(el('div', { class: 'hint2', text: 'Ketuk skill dari catatan pemasangan:' }), ...names.map((n) => el('button', { type: 'button', class: 'btn-g rb', text: `${prettyName(n)} · ${log[n].accounts.map(shortName).join(', ')}`, onclick: () => pick(n, [getTitle(n)], 'Dipilih dari catatan: ' + (getTitle(n) || prettyName(n))) })));
+    };
     const m = R().modal(
       el('b', { class: 'stitle', text: '🗑 Hapus skill dari akun' }),
-      el('div', { class: 'slabel', text: 'Nama skill' }), nameIn,
+      el('div', { class: 'rbtns sbtns' },
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Pilih file .skill', onclick: () => { if (!rbusy) fileIn.click(); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Dari server', onclick: () => { if (!rbusy) fromServer(); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'List skill', onclick: () => { if (!rbusy) fromLog(); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Log proses', onclick: () => { try { window.SkillTrace.open(); } catch (_) {} } }),
+      ), fileIn,
+      el('div', { class: 'slabel', text: 'Judul skill di daftar Plugins claude.ai (samakan persis dengan yang tampil)' }), nameIn,
       el('div', { class: 'slabel', text: 'Pilih akun' }), poolEl,
-      el('div', { class: 'hint2', text: 'Dibuka di claude.ai/plugins lewat sesi tersembunyi. Hanya baris yang judulnya persis sama dengan nama di atas yang dihapus (maksimal 3 baris kembar per akun). Penghapusan tidak bisa dibatalkan. Setelah itu pasang ulang skill lewat Pasang skill.' }),
+      el('div', { class: 'hint2', text: 'Dibuka di claude.ai/plugins lewat sesi tersembunyi, sama seperti Pasang skill, tetapi yang diketuk Delete (bukan Upload new version). Hanya baris yang judulnya persis sama yang dihapus (maksimal 3 baris kembar per akun), dan dialog konfirmasi harus menyebut skill itu. Penghapusan tidak bisa dibatalkan. Setelah itu pasang ulang lewat Pasang skill.' }),
       outEl,
       el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => { cancelReq = true; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) {} m.remove(); } }),
         goB,
       ),
     );
+    nameIn.addEventListener('input', () => { if (!rbusy) { disarm(); if (extra.length && nameIn.value.trim().toLowerCase() !== String(extra[0] || '').trim().toLowerCase()) { extra = []; key = ''; } } });
     goB.onclick = async () => {
       if (rbusy) { cancelReq = true; goB.textContent = 'Membatalkan...'; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) {} return; }
       if (busy) { toast('Pemasangan skill sedang berjalan.'); return; }
@@ -198,24 +241,27 @@
       const list = accounts.filter((a) => sel.includes(a.id));
       if (!list.length) { toast('Pilih minimal satu akun.'); return; }
       if (!armed) { armed = true; goB.textContent = `Ketuk lagi: hapus "${nm}" dari ${list.length} akun`; return; }
-      if (typeof checking !== 'undefined' && checking) { toast('Sedang mengecek akun, tunggu sebentar.'); armed = false; goB.textContent = 'Hapus'; return; }
-      if (R().isRunning && R().isRunning()) { toast('Ada proyek estafet yang berjalan. Tunggu atau hentikan dulu.', 5000); armed = false; goB.textContent = 'Hapus'; return; }
+      if (typeof checking !== 'undefined' && checking) { toast('Sedang mengecek akun, tunggu sebentar.'); disarm(); return; }
+      if (R().isRunning && R().isRunning()) { toast('Ada proyek estafet yang berjalan. Tunggu atau hentikan dulu.', 5000); disarm(); return; }
       armed = false; rbusy = true; busy = true; cancelReq = false; checking = true; goB.textContent = 'Batal';
+      const logKey = key || nm.replace(/[\s_]+/g, '-');
       const lines = []; const show = () => { outEl.textContent = lines.join('\n'); };
       let okN = 0, failN = 0;
       try {
+        try { await window.SkillTrace.start(`Hapus "${nm}" dari ${list.length} akun`); } catch (_) {}
         for (let i = 0; i < list.length; i++) {
           const a = list[i];
           if (cancelReq) { lines.push('Dibatalkan.'); break; }
           lines.push(`(${i + 1}/${list.length}) ${shortName(a.name)} ...`); show();
-          const r = await removeOne(a, nm);
+          try { window.SkillTrace.setAccount(shortName(a.name)); } catch (_) {}
+          const r = await removeOne(a, nm, extra, logKey);
           lines[lines.length - 1] = `(${i + 1}/${list.length}) ${shortName(a.name)}: ${r.label}${r.detail ? ' · ' + r.detail : ''}`;
-          if (r.ok) { okN++; forgetInstall(nm.replace(/[\s_]+/g, '-'), a.name); } else { failN++; if (r.cards) lines.push('   ' + String(r.cards).slice(0, 300)); }
+          if (r.ok) { okN++; forgetInstall(logKey, a.name); } else { failN++; if (r.cards) lines.push('   ' + String(r.cards).slice(0, 300)); }
           show();
           if (r.kind === 'busy') { lines.push('Sesi tersembunyi sedang dipakai. Berhenti.'); break; }
         }
         lines.push('', `Selesai: ${okN} akun beres, ${failN} gagal. Cek di claude.ai/plugins bahwa skill sudah hilang sebelum memasang ulang.`); show();
-      } finally { rbusy = false; busy = false; checking = false; goB.textContent = 'Hapus'; }
+      } finally { rbusy = false; busy = false; checking = false; goB.textContent = 'Hapus'; try { window.SkillTrace.end(); } catch (_) {} }
     };
   }
 
@@ -283,7 +329,7 @@
         el('button', { type: 'button', class: 'btn-g rb', text: 'Buang file', onclick: async () => { if (busy) return; await dropFile(); okSet.clear(); toast('File sementara dihapus.'); } }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'List skill', onclick: showList }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'Log proses', onclick: () => { try { window.SkillTrace.open(); } catch (_) {} } }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Hapus skill', onclick: () => { if (busy) return; openRemove(skillOf() || ''); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Hapus skill', onclick: () => { if (busy) return; openRemove({ name: skillOf() || '', titles: (chosen && chosen.titles) || [] }); } }),
         el('button', { type: 'button', class: 'btn-g rb', text: 'Reset catatan', onclick: () => {
           if (busy) return;
           if (!chosen) { toast('Pilih file dulu supaya nama skill diketahui.'); return; }
