@@ -69,6 +69,7 @@
 
 /* ---- Dialog Pasang skill ---- */
 .stitle { font-size: 20px; font-weight: 750; }
+.sguide { white-space: pre-line; }
 .sbtns { flex-wrap: nowrap; }
 .sbtns .rb { padding: 12px 4px; font-size: 13px; border-radius: 14px; }
 .slabel { font-size: 13px; font-weight: 700; letter-spacing: .04em; color: var(--text); }
