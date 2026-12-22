@@ -1058,7 +1058,7 @@
   const DEL_DONE_RE = /\b(has|have) been (removed|deleted)|\bwas (removed|deleted)|\b(removed|deleted) successfully|berhasil dihapus|(telah|sudah) dihapus/i;
   const toastNow = () => [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [class*="toast" i]')].filter(vis).map(txt).join(' ').trim();
   // Pelacakan untuk overlay aplikasi: hanya mencatat, tidak mengubah alur
-  const sk = (msg, data, level) => { logUp('skill-trace', { msg, level: level || 'page', data }); };
+  const sk = () => {};   // log rinci pemasangan dimatikan; hasil per akun tetap dilaporkan
   const desc = (e) => {
     if (!e) return null;
     const s = (x) => String((x && (x.innerText || x.textContent)) || '').replace(/\s+/g, ' ').trim();
