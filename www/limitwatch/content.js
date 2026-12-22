@@ -1404,10 +1404,12 @@
     // v2.19: urutan: (1) tab Skills, (2) cari judul PERSIS sama di daftar (Show all, scroll), (3) kotak Search, (4) kalau tetap tidak ada: Your library > Plugins, ulangi.
     // Kotak Search hanya cadangan: di beberapa akun ia memindahkan halaman ke ?in=explore (hasil pencarian tanpa menu titik tiga).
     const inSide = (b) => !!b.closest('nav, aside, [role="navigation"], [role="dialog"]');
-    const skillsTab = () => clickables().find((x) => !inSide(x) && /^skills?$/i.test(lbl(x)));
+    // v2.20d: tab "Skills" (di samping All / Connectors) bisa berupa role=tab / radio / div, bukan button. Cari semua elemen yang bisa diketuk.
+    let skillsTabSeen = false;
+    const skillsTab = () => [...document.querySelectorAll('[role="tab"], [role="radio"], [role="option"], [aria-pressed], button, a, [role="button"]')].filter(vis).find((x) => !inSide(x) && /^skills?$/i.test(lbl(x)));
     const searchBox = () => [...document.querySelectorAll('input')].find((i) => vis(i) && !inSide(i) && /search|cari/i.test((i.getAttribute('placeholder') || '') + ' ' + (i.getAttribute('aria-label') || '')));
     const settle = async (ms) => { await sleep(ms); await waitFor(() => pageLen() > 300, 10000, 400); };
-    const goSkillsTab = async () => { const tab = skillsTab(); if (tab) { sk('Ketuk tab Skills', desc(tab)); try { tab.click(); } catch (_) {} await settle(2000); return true; } return false; };
+    const goSkillsTab = async () => { const tab = skillsTab(); if (tab) { skillsTabSeen = true; sk('Ketuk tab Skills', desc(tab)); try { tab.click(); } catch (_) {} await settle(2000); return true; } sk('Tab Skills tidak ketemu', null, 'warn'); return false; };
     const showAllAndScroll = async () => {
       for (let k = 0; k < 3 && !titles().length; k++) {
         const sa = clickables().find((x) => !inSide(x) && /^(show all|lihat semua)\b/i.test(lbl(x)));
@@ -1466,7 +1468,7 @@
       if (await toLibrary()) {
         if (await byTitle()) { const r2 = await openFromTitles(); if (r2) res = r2; }
       }
-      if (!res) return { absent: true, snap: listSnap() };   // tidak ketemu di semua jalur: pemanggil menjalankan skenario Add
+      if (!res) return { absent: true, snap: listSnap(), tabSkills: skillsTabSeen };   // tidak ketemu di semua jalur: pemanggil menjalankan skenario Add
       if (res.fail) return { stop: { outcome: 'fail', text: 'why:skill-newversion-button ' + where() + (hadTitle ? ' judul=ada' : ''), cards: diag() } };
     }
     return res;
@@ -1485,7 +1487,11 @@
     for (let k = 0; k < 3; k++) {
       const o = await openNewVersion(help, 'delete');
       if (o.stop) return removed ? { outcome: 'fail', text: 'why:skill-delete-partial dihapus=' + removed + ' lalu: ' + String(o.stop.text || '').slice(0, 120), cards: o.stop.cards } : o.stop;
-      if (o.absent) break;   // tidak ketemu di semua jalur: tidak ada (lagi) di akun ini
+      if (o.absent) {
+        // v2.20d: "tidak ada" hanya dipercaya setelah tab Skills diperiksa (daftar All bisa tidak memuat semua skill). Tab tidak ketemu: gagal, bukan "tidak ada".
+        if (!o.tabSkills) return { outcome: 'fail', text: 'why:skill-no-skills-tab ' + where() + (removed ? ' dihapus=' + removed : ''), cards: o.snap || '' };
+        break;
+      }
       sk('Jalur hapus', 'item Delete ditemukan lewat: ' + o.how);
       const before = rowCount(), url0 = location.pathname;
       await waitFor(() => dlgs().length > 0, 8000, 250);
