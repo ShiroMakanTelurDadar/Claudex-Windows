@@ -1321,16 +1321,42 @@
     const DEL_RE = /^(delete|hapus|remove)$/i;
     const ITEM_RE = del ? DEL_RE : NEWVER_RE;
     const onDetail = () => del && [...document.querySelectorAll('h1, h2')].some((h) => vis(h) && !h.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]') && wants.includes(normName(txt(h))));
-    const delOk = (e) => !del || !!e.closest('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]') || (onDetail() && !!e.closest('button, [role="button"]'));
+    // v2.20b: menu aksi kadang tanpa role=menu (log: menu terbuka tetapi Delete baru ketemu 7 detik kemudian lewat halaman detail). Menu dikenali dari
+    // leluhur kecil (< 260 huruf) yang juga memuat item aksi tetangga (Rename / Duplicate / Download / Upload new version / Edit with Claude).
+    const inActionMenu = (e) => { let n = e.parentElement; for (let i = 0; n && n !== document.body && i < 6; n = n.parentElement, i++) { const t = txt(n); if (t.length < 260 && /rename|duplicate|download|upload new version|edit with claude|ganti nama|duplikat|unduh/i.test(t)) return true; } return false; };
+    const delOk = (e) => !del || !!e.closest('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]') || inActionMenu(e) || (onDetail() && !!e.closest('button, [role="button"]'));
     const newVerItem = () => [...document.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div, span')]
       .filter((e) => vis(e) && ITEM_RE.test(txt(e)) && txt(e).length < (del ? 20 : 60) && ![...e.children].some((c) => ITEM_RE.test(txt(c))) && delOk(e))[0];
     const clickIt = (e) => { sk(del ? 'Klik "Delete"' : 'Klik "Upload new version"', desc(e), 'warn'); try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
+    // v2.20c: pemicu menu (Radix/shadcn) selalu punya aria-haspopup / aria-expanded, apa pun label-nya. Sesi tersembunyi tidak punya layar,
+    // jadi posisi (getBoundingClientRect) tidak bisa dipakai; urutan DOM bisa: dari judul naik sampai leluhur pertama yang memuat pemicu,
+    // lalu ambil pemicu pertama yang LETAKNYA SETELAH judul. Salah baris tertangkap oleh cek dialog (nama skill harus cocok).
+    const popTriggers = (n, t) => [...n.querySelectorAll('[aria-haspopup]:not([aria-haspopup="false"]), button[aria-expanded], [role="button"][aria-expanded]')]
+      .filter((b) => vis(b) && !b.contains(t) && !t.contains(b) && !b.closest('nav, aside, [role="navigation"], [role="dialog"], [role="menu"]'));
+    const popNear = (t) => {
+      for (let n = t.parentElement, i = 0; n && n !== document.body && i < 10; n = n.parentElement, i++) {
+        const c = popTriggers(n, t);
+        if (!c.length) continue;
+        if (c.length === 1) return c[0];
+        const after = c.filter((b) => t.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+        return after[0] || null;
+      }
+      return null;
+    };
     const moreBtnNear = (t) => {
+      { const pb = popNear(t); if (pb) return pb; }
       for (let n = t.parentElement, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
         const bs = [...n.querySelectorAll('button, [role="button"]')].filter((b) => vis(b) && !b.contains(t) && !t.contains(b));
         let c = bs.filter((b) => { const l = lbl(b); return !l || MORE_RE.test(l) || (b.querySelector('svg') && l.length < 3); });
         if (c.length > 1) c = c.filter((b) => MORE_RE.test(lbl(b)) && lbl(b));
         if (c.length === 1) return c[0];
+        if (c.length > 1) {   // v2.20b: beberapa baris sekaligus di leluhur ini: ambil yang sejajar dengan judul (selisih tinggi < 48px)
+          try {
+            const tr = t.getBoundingClientRect(), ty = tr.top + tr.height / 2;
+            const near = c.map((b) => { const r = b.getBoundingClientRect(); return { b, d: Math.abs(r.top + r.height / 2 - ty) }; }).sort((x, y) => x.d - y.d);
+            if (near[0].d < 48 && (!near[1] || near[1].d - near[0].d > 20)) return near[0].b;
+          } catch (_) {}
+        }
         if (bs.length > 1 && !c.length) break;
       }
       return null;
@@ -1343,6 +1369,7 @@
       const l = normName(lbl(b));
       return wants.some((w) => l === 'moreactionsfor' + w || l === 'moreoptionsfor' + w);
     });
+    const labeledMoreLoose = () => clickables().find((b) => !b.closest('nav, aside, [role="navigation"], [role="dialog"], [role="menu"]') && /more|option|action|opsi|menu/i.test(lbl(b)) && wants.some((w) => w.length >= 3 && normName(lbl(b)).includes(w)));
     const hover = (t) => {
       let n = t;
       for (let i = 0; i < 5 && n && n !== document.body; i++, n = n.parentElement) {
@@ -1351,9 +1378,15 @@
     };
     // buka menu titik tiga di dekat elemen t, cari item versi baru
     const viaMenu = async (t) => {
-      let mb = labeledMore() || moreBtnNear(t);
-      if (!mb) { hover(t); await sleep(600); mb = labeledMore() || moreBtnNear(t); }
-      if (!mb) return false;
+      let mb = labeledMore() || moreBtnNear(t) || labeledMoreLoose();
+      if (!mb) { hover(t); await sleep(600); mb = labeledMore() || moreBtnNear(t) || labeledMoreLoose(); }
+      if (!mb) {
+        // v2.20b: tidak ada tombol titik tiga untuk baris ini: laporkan tombol di sekitar judul supaya penyebabnya kelihatan di Log proses
+        const near = []; for (let n = t.parentElement, i = 0; n && n !== document.body && i < 6; n = n.parentElement, i++) near.push({ naik: i, tombol: [...n.querySelectorAll('button, [role="button"]')].filter(vis).slice(0, 8).map((b) => (lbl(b) || '(tanpa label)').slice(0, 30)) });
+        let html = ''; try { let a = t; for (let i = 0; i < 3 && a.parentElement && a.parentElement !== document.body; i++) a = a.parentElement; html = String(a.outerHTML || '').replace(/\s+/g, ' ').slice(0, 700); } catch (_) {}
+        sk('Tombol titik tiga TIDAK ketemu untuk baris ini', { judul: desc(t), sekitar: near, html }, 'warn');
+        return false;
+      }
       sk('Klik menu titik tiga', desc(mb));
       try { mb.click(); } catch (_) { return false; }
       await sleep(900);
