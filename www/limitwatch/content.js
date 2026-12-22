@@ -1052,6 +1052,11 @@
   const SKILL_ERR_RE = /already exists|sudah ada|duplicate|invalid|not a valid|failed to|couldn.t|could not|too large|terlalu besar|something went wrong|gagal|unsupported|not allowed|upgrade/i;
   const SKILL_UPD_RE = /updated|replaced|diganti|new version|version (was )?(uploaded|added|created|saved)|diperbarui|versi baru|berhasil/i;
   const SKILL_OK_RE = /uploaded|added|installed|created|berhasil|ditambahkan|terpasang/i;
+  // v2.20g: toast hijau berisi centang ("Skill has been removed", "... has been added/uploaded/updated") = tanda berhasil dari claude.ai sendiri.
+  // Dianggap sukses hanya bila toast itu BARU (berbeda dari toast yang sudah ada sebelum tombol konfirmasi ditekan) dan setelah konfirmasi kita tekan.
+  const SKILL_DONE_RE = /\b(has|have) been (uploaded|added|installed|created|updated|replaced|saved)|\bwas (uploaded|added|installed|created|updated|replaced|saved)|\b(uploaded|added|installed|created|updated|replaced) successfully|berhasil (diunggah|ditambahkan|dipasang|diperbarui)|(telah|sudah) (diunggah|ditambahkan|dipasang|diperbarui)/i;
+  const DEL_DONE_RE = /\b(has|have) been (removed|deleted)|\bwas (removed|deleted)|\b(removed|deleted) successfully|berhasil dihapus|(telah|sudah) dihapus/i;
+  const toastNow = () => [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [class*="toast" i]')].filter(vis).map(txt).join(' ').trim();
   // Pelacakan untuk overlay aplikasi: hanya mencatat, tidak mengubah alur
   const sk = (msg, data, level) => { logUp('skill-trace', { msg, level: level || 'page', data }); };
   const desc = (e) => {
@@ -1177,6 +1182,7 @@
 
     phase('skill:tunggu');
     const end = Date.now() + 150000;   // unggahan besar kadang lama (toast "Uploading...")
+    const toast0 = toastNow();   // toast yang sudah ada sebelum konfirmasi: bukan bukti sukses
     let sawDialog = false, clicked = 0, errTxt = '', closedAt = 0, lastState = '';
     const won = (rule, text) => {
       sk('SUKSES diakui lewat aturan: ' + rule, { klikKonfirmasi: clicked, dialogPernahMuncul: sawDialog, namaFileTampil: fileShown(), url: location.href, bukti: text }, clicked ? 'ok' : 'warn');
@@ -1193,6 +1199,8 @@
       if (state !== lastState) { lastState = state; sk('Keadaan halaman', state); }
       const bad = SKILL_ERR_RE.exec(alerts + ' ' + dtxt);
       if (bad) { errTxt = (alerts + ' ' + dtxt).slice(0, 200); break; }
+      // v2.20g: toast sukses baru dari claude.ai (centang hijau) setelah kita menekan konfirmasi
+      if (clicked >= 1 && alerts && alerts !== toast0 && SKILL_DONE_RE.test(alerts)) return won('toast sukses claude.ai', alerts.slice(0, 120));
       // Halaman unggah: setelah kartu file tampil, cari tombol "Upload" di bagian bawah dan tekan sekali, hanya kalau menyala. Tombol nonaktif tidak dihitung.
       if (onUploadPage && clicked < 1 && fileShown() && isOn(submitBtn())) { try { sk('Klik tombol kirim', desc(submitBtn())); submitBtn().click(); clicked++; } catch (_) {} await sleep(1500); continue; }
       // Dialog konfirmasi (halaman Plugins biasa): tekan tombol utama yang aktif, maksimal dua kali
@@ -1506,7 +1514,7 @@
         break;
       }
       sk('Jalur hapus', 'item Delete ditemukan lewat: ' + o.how);
-      const before = rowCount(), url0 = location.pathname;
+      const before = rowCount(), url0 = location.pathname, toast0 = toastNow();
       await waitFor(() => dlgs().length > 0, 8000, 250);
       if (dlgs().length) {
         // dialog harus untuk skill ini ("Delete <nama>?"); salah sasaran: tutup, jangan hapus apa pun
@@ -1531,6 +1539,7 @@
         const al = toastTxt();
         const bad = SKILL_ERR_RE.exec(al);
         if (bad) return { outcome: 'fail', text: 'why:skill-delete-error ' + al.slice(0, 160) };
+        if (al && al !== toast0 && DEL_DONE_RE.test(al)) { sk('Hapus berhasil: toast claude.ai', al.slice(0, 120), 'ok'); done = true; break; }   // v2.20g: toast hijau "Skill has been removed"
         if (!dlgs().length && (rowCount() < before || location.pathname !== url0 || DEL_OK_RE.test(al))) { done = true; break; }
       }
       if (!done) return { outcome: 'fail', text: 'why:skill-delete-timeout ' + where() + ` baris=${rowCount()}/${before}`, cards: 'toast: ' + (toastTxt().slice(0, 90) || '-') };
