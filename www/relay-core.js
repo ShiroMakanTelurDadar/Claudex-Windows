@@ -1098,6 +1098,36 @@
       return /^\d+(?:\.\d+)*$/.test(t) ? t : '';
     } catch (_) { return ''; }
   }
+  // Metadata dari frontmatter SKILL.md: { name, version }. Nama ini yang tampil sebagai judul skill di claude.ai, jadi ia yang dicari
+  // aplikasi (nama file bisa beda total, mis. "paket-1.zip"). Sumber: SKILL.md di akar zip atau satu folder di bawahnya; kalau bukan zip
+  // (mis. file .md polos), isi file dibaca sebagai teks. { name:'', version:'' } kalau tidak terbaca.
+  function parseSkillFrontmatter(text) {
+    const out = { name: '', version: '' };
+    const m = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(String(text || ''));
+    if (!m) return out;
+    const unq = (v) => String(v || '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+    for (const line of m[1].split(/\r?\n/)) {
+      const kv = /^(\s*)(name|version)\s*:\s*(.*)$/i.exec(line);   // version boleh di bawah "metadata:" (diindentasi)
+      if (!kv) continue;
+      const k = kv[2].toLowerCase(), v = unq(kv[3]);
+      if (k === 'name' && !kv[1] && v) out.name = v.slice(0, 80);
+      if (k === 'version' && /^\d+(?:\.\d+)*$/.test(v) && !out.version) out.version = v;
+    }
+    return out;
+  }
+  async function skillMetaFromBytes(u8) {
+    const none = { name: '', version: '' };
+    try {
+      if (!u8 || !u8.length) return none;
+      const ents = zipEntries(u8);
+      if (ents.length) {
+        const ent = ents.filter((e) => /^(?:[^\/]+\/)?SKILL\.md$/i.test(e.name)).sort((a, b) => a.name.length - b.name.length)[0];
+        if (!ent) return none;
+        return parseSkillFrontmatter(new TextDecoder('utf-8').decode(await zipRead(u8, ent)));
+      }
+      return parseSkillFrontmatter(new TextDecoder('utf-8').decode(u8.subarray(0, 8192)));
+    } catch (_) { return none; }
+  }
   // Bandingkan versi "2.10" vs "2.9": 1 kalau a lebih tinggi, -1 kalau lebih rendah, 0 sama. null kalau salah satu kosong.
   function cmpVersion(a, b) {
     if (!a || !b) return null;
@@ -1446,7 +1476,7 @@
     renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
-    skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
+    skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
     buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
