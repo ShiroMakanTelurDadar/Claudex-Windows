@@ -1312,8 +1312,20 @@
     const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const ownText = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
     // v2.10b: judul boleh sedikit berbeda dari nama skill (huruf besar, akhiran pendek), dan tidak boleh berasal dari sidebar (judul chat)
+    // v2.20f: baris HANTU. Log akun shirojustneko00: judul "Shirovideo" cocok pada kotak abu-abu (pointer-events-none, tanpa tombol View / More actions)
+    // padahal baris asli tersembunyi di balik "Show all" (Your plugins hanya menampilkan 4). Karena judul sudah "ketemu", Show all tidak pernah diketuk.
+    // Baris asli = ada tombol "View <nama>" atau "More actions/options for <nama>" di leluhur dekat. UI tanpa tombol berlabel begitu (bahasa lain): syarat dilewati.
+    const rowLabelRe = (w) => ['view' + w, 'moreactionsfor' + w, 'moreoptionsfor' + w];
+    const anyRowLabels = () => clickables().some((b) => /^(view|more (actions|options)) /i.test(lbl(b).trim()));
+    const realRow = (e) => {
+      if (!anyRowLabels()) return true;
+      for (let n = e, i = 0; n && n !== document.body && i < 9; n = n.parentElement, i++) {
+        for (const b of n.querySelectorAll('button, [role="button"], a')) { if (!vis(b)) continue; const l = normName(lbl(b)); if (wants.some((w) => rowLabelRe(w).includes(l))) return true; }
+      }
+      return false;
+    };
     const titles = () => [...document.querySelectorAll('a, h1, h2, h3, h4, h5, p, span, div')]
-      .filter((e) => { if (!vis(e) || e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]')) return false; return wants.includes(normName(ownText(e))); });   // v2.19: nama harus PERSIS sama dengan skill yang dipasang (tanpa toleransi akhiran)
+      .filter((e) => { if (!vis(e) || e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]')) return false; return wants.includes(normName(ownText(e))) && realRow(e); });   // v2.19: nama harus PERSIS sama dengan skill yang dipasang (tanpa toleransi akhiran)
     const pageLen = () => ((document.body && document.body.innerText) || '').length;
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
     const diag = () => 'tombol: ' + clickables().filter((b) => !b.closest('nav, aside, [role="navigation"]')).map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
