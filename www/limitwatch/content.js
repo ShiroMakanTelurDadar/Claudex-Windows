@@ -1050,7 +1050,7 @@
   // Tanpa API resmi: halaman Skills dibuka, tombol unggah ditekan, file .skill dipasang ke input file, lalu hasilnya dicek dari teks halaman.
   // Selector dibuat longgar (teks tombol), dan kalau gagal, daftar tombol yang terlihat ikut dilaporkan supaya mudah disesuaikan.
   const SKILL_ERR_RE = /already exists|sudah ada|duplicate|invalid|not a valid|failed to|couldn.t|could not|too large|terlalu besar|something went wrong|gagal|unsupported|not allowed|upgrade/i;
-  const SKILL_UPD_RE = /updated|new version|version (was )?(uploaded|added|created|saved)|diperbarui|versi baru|berhasil/i;
+  const SKILL_UPD_RE = /updated|replaced|diganti|new version|version (was )?(uploaded|added|created|saved)|diperbarui|versi baru|berhasil/i;
   const SKILL_OK_RE = /uploaded|added|installed|created|berhasil|ditambahkan|terpasang/i;
   // Pelacakan untuk overlay aplikasi: hanya mencatat, tidak mengubah alur
   const sk = (msg, data, level) => { logUp('skill-trace', { msg, level: level || 'page', data }); };
@@ -1062,10 +1062,14 @@
   };
   async function installSkill0(help, update, inplace) {
     // help.expect boleh memuat beberapa judul dipisah "|" (judul tampilan di claude.ai lebih dulu, nama dari file sebagai cadangan)
-    const names = String(help.expect || 'shirovideo').split('|').map((x) => normName(x)).filter(Boolean);
+    const names = String(help.expect || '').split('|').map((x) => normName(x)).filter(Boolean);
     const force = help.baitCmd === 'force';
     const pageText = () => ((document.body && document.body.innerText) || '').toLowerCase();
-    const hasName = () => { const t = normName(pageText()); return names.some((n) => t.includes(n)); };   // judul di claude.ai berbeda ejaan: "Laporan akademik" vs laporan-akademik
+    // v2.20: nama pendek/umum ("pdf", "docx") ada di teks halaman mana pun, jadi cocokkan judul PERSIS (teks milik elemen itu sendiri).
+    // Substring di seluruh halaman hanya untuk nama panjang (>= 8 huruf), supaya perilaku untuk nama seperti "shirovideo" tidak berubah.
+    const ownTxt = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+    const exactTitle = () => [...document.querySelectorAll('a, h1, h2, h3, h4, h5, p, span, div')].some((e) => vis(e) && !e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]') && names.includes(normName(ownTxt(e))));
+    const hasName = () => { if (!names.length) return false; if (exactTitle()) return true; const t = normName(pageText()); return names.some((n) => n.length >= 8 && t.includes(n)); };   // judul di claude.ai berbeda ejaan: "Laporan akademik" vs laporan-akademik
     const clickable = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const labelTxt = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickBy = (re) => { const b = clickable().find((x) => re.test(labelTxt(x))); if (!b) return false; try { b.click(); } catch (_) { return false; } return true; };
@@ -1198,6 +1202,12 @@
       }
       // Update di tempat: kata longgar (uploaded/added/created) bisa muncul dari kartu file atau toast lama sebelum versi baru benar-benar tersimpan.
       // Sukses hanya diakui bila tombol konfirmasi sudah kita tekan dan toast menyebut update / versi baru; selain itu lanjut menunggu, lalu 'skill-unsure'.
+      // v2.19: server menjawab 200 lalu halaman pindah ke /plugins/id/<nama>@My Uploads dengan toast "Replaced <nama>" (di dalam role=dialog, jadi !dlg.length tidak pernah benar)
+      if (inplace && clicked >= 1) {
+        const pn = normName(decodeURIComponent(location.pathname)), tn = normName(alerts + ' ' + dtxt);
+        if (names.some((n) => tn.includes('replaced' + n))) return won('toast Replaced <nama>', (alerts + ' ' + dtxt).trim().slice(0, 120));
+        if (names.some((n) => pn.includes(n)) && pn.includes('myuploads')) return won('URL pindah ke halaman skill (My Uploads)', location.pathname.slice(0, 80));
+      }
       if (inplace) { if (clicked >= 1 && !dlg.length && SKILL_UPD_RE.test(alerts)) return won('toast update', alerts.slice(0, 120)); }
       else if (SKILL_OK_RE.test(alerts)) return won('toast cocok SKILL_OK_RE', alerts.slice(0, 120));
       if (onUploadPage && !isUploadPath() && !dlg.length) return won('URL pindah dari halaman unggah', 'halaman pindah setelah unggah: ' + location.pathname.slice(0, 40));
@@ -1217,9 +1227,9 @@
   // Dibuka di claude.ai/plugins (daftar). Cari baris skill (judul persis sama dengan nama skill), ketuk titik tiga di baris itu, pilih Delete,
   // setujui dialog konfirmasi, tunggu barisnya hilang. Hanya baris dengan judul persis sama yang dihapus, maksimal 3 kali (kalau ada kembar).
   // Kalau baris tidak ada, tidak ada yang dihapus dan pemasangan lanjut (skill belum pernah terpasang di akun itu).
-  const normName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const normName = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');   // v2.20: huruf/angka bahasa apa pun (dulu hanya a-z, nama non-Latin jadi kosong)
   async function deleteOldSkill(help) {
-    const wants = String(help.expect || 'shirovideo').split('|').map((x) => normName(x)).filter(Boolean);
+    const wants = String(help.expect || '').split('|').map((x) => normName(x)).filter(Boolean);
     const lbl = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const ownText = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
@@ -1230,6 +1240,7 @@
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
     const diag = () => 'tombol: ' + clickables().map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
 
+    if (!wants.length) return { stop: { outcome: 'fail', text: 'why:skill-no-name nama skill kosong, tidak ada yang dihapus' } };
     phase('skill:hapus');
     await waitFor(() => pageLen() > 300 || isLoggedOut(), 60000, 400);
     if (isLoggedOut()) return { stop: { outcome: 'loggedout', text: '' } };
@@ -1292,7 +1303,7 @@
   // Skill tidak ada di daftar: { absent: true } (pemanggil memasang biasa). Tombol tidak ketemu: gagal dengan daftar tombol yang terlihat.
   const NEWVER_RE = /(upload|unggah)\s+(a\s+)?(new|newer|baru)\s+(version|versi)|(upload|unggah)\s+(version|versi)\s+(baru)|new version|versi baru/i;
   async function openNewVersion(help) {
-    const wants = String(help.expect || 'shirovideo').split('|').map((x) => normName(x)).filter(Boolean);
+    const wants = String(help.expect || '').split('|').map((x) => normName(x)).filter(Boolean);
     const lbl = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
     const ownText = (e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
@@ -1301,7 +1312,7 @@
       .filter((e) => { if (!vis(e) || e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]')) return false; return wants.includes(normName(ownText(e))); });   // v2.19: nama harus PERSIS sama dengan skill yang dipasang (tanpa toleransi akhiran)
     const pageLen = () => ((document.body && document.body.innerText) || '').length;
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
-    const diag = () => 'tombol: ' + clickables().map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
+    const diag = () => 'tombol: ' + clickables().filter((b) => !b.closest('nav, aside, [role="navigation"]')).map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
     const listSnap = () => { const m = document.querySelector('main') || document.body; return 'teks halaman: ' + String((m && m.innerText) || '').replace(/\s+/g, ' ').slice(0, 520); };
     const newVerItem = () => [...document.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div, span')]
       .filter((e) => vis(e) && NEWVER_RE.test(txt(e)) && txt(e).length < 60 && ![...e.children].some((c) => NEWVER_RE.test(txt(c))))[0];
@@ -1342,47 +1353,82 @@
       return clickIt(newVerItem());
     };
 
+    if (!wants.length) return { stop: { outcome: 'fail', text: 'why:skill-no-name nama skill kosong' } };
     phase('skill:versi-baru');
     await waitFor(() => pageLen() > 300 || isLoggedOut(), 60000, 400);
     if (isLoggedOut()) return { stop: { outcome: 'loggedout', text: '' } };
     if (isChallenge()) return { stop: { outcome: 'fail', text: 'why:challenge ' + where() } };
     await sleep(3000);   // daftar plugin dimuat belakangan
-    // v2.19: urutan kerja: (1) ketuk tab Skills, (2) cari nama skill di kotak Search, (3) kalau belum ketemu: kosongkan pencarian + Show all + scroll.
-    // Skill ada dengan nama PERSIS sama -> update (Upload new version). Tidak ada -> { absent: true }, pemanggil menjalankan skenario Add (pasang baru).
-    const skillsTab = () => clickables().find((x) => !x.closest('nav, aside, [role="navigation"], [role="dialog"]') && /^skills?$/i.test(lbl(x)));
-    const searchBox = () => [...document.querySelectorAll('input')].find((i) => vis(i) && !i.closest('nav, aside, [role="navigation"], [role="dialog"]') && /search|cari/i.test((i.getAttribute('placeholder') || '') + ' ' + (i.getAttribute('aria-label') || '')));
-    { const tab = skillsTab(); if (tab) { sk('Ketuk tab Skills', desc(tab)); try { tab.click(); } catch (_) {} await sleep(2000); } }
-    { const sb = searchBox(); const q = String(help.expect || '').split('|')[0] || '';
-      if (sb && q) { sk('Cari nama skill', { q }); try { setValue(sb, q); } catch (_) {} await sleep(1800); await waitFor(() => titles().length > 0, 5000, 400); } }
-    if (!titles().length) {   // pencarian tidak menolong: kosongkan, lalu Show all dan scroll
-      { const sb = searchBox(); if (sb) { try { setValue(sb, ''); } catch (_) {} await sleep(1200); } }
+
+    // v2.19: urutan: (1) tab Skills, (2) cari judul PERSIS sama di daftar (Show all, scroll), (3) kotak Search, (4) kalau tetap tidak ada: Your library > Plugins, ulangi.
+    // Kotak Search hanya cadangan: di beberapa akun ia memindahkan halaman ke ?in=explore (hasil pencarian tanpa menu titik tiga).
+    const inSide = (b) => !!b.closest('nav, aside, [role="navigation"], [role="dialog"]');
+    const skillsTab = () => clickables().find((x) => !inSide(x) && /^skills?$/i.test(lbl(x)));
+    const searchBox = () => [...document.querySelectorAll('input')].find((i) => vis(i) && !inSide(i) && /search|cari/i.test((i.getAttribute('placeholder') || '') + ' ' + (i.getAttribute('aria-label') || '')));
+    const settle = async (ms) => { await sleep(ms); await waitFor(() => pageLen() > 300, 10000, 400); };
+    const goSkillsTab = async () => { const tab = skillsTab(); if (tab) { sk('Ketuk tab Skills', desc(tab)); try { tab.click(); } catch (_) {} await settle(2000); return true; } return false; };
+    const showAllAndScroll = async () => {
       for (let k = 0; k < 3 && !titles().length; k++) {
-        const sa = clickables().find((x) => /^(show all|lihat semua)\b/i.test(lbl(x)));
-        if (sa) { try { sa.click(); } catch (_) {} await sleep(2500); }
+        const sa = clickables().find((x) => !inSide(x) && /^(show all|lihat semua)\b/i.test(lbl(x)));
+        if (sa) { try { sa.click(); } catch (_) {} await settle(2500); }
         if (!titles().length) {
           try { const m = document.querySelector('main') || document.scrollingElement; if (m) m.scrollTop = m.scrollHeight; window.scrollTo(0, document.body.scrollHeight); } catch (_) {}
           await waitFor(() => titles().length > 0, 3000, 400);
         }
       }
+    };
+    const byTitle = async () => {
+      await goSkillsTab();
+      await waitFor(() => titles().length > 0, 6000, 400);
+      if (!titles().length) await showAllAndScroll();
+      if (!titles().length) {
+        const sb = searchBox(); const q = String(help.expect || '').split('|')[0] || '';
+        if (sb && q) { sk('Cari nama skill', { q }); try { setValue(sb, q); } catch (_) {} await sleep(1800); await waitFor(() => titles().length > 0, 5000, 400); }
+      }
+      return titles().length;
+    };
+    // Dari daftar judul yang cocok: coba tiap kandidat (maks 4), bukan hanya yang pertama
+    const openFromTitles = async () => {
+      const ts = titles();
+      sk(`Judul cocok di halaman: ${ts.length}`, { dicari: wants, cocok: ts.slice(0, 6).map(desc), url: location.href }, ts.length === 1 ? 'page' : 'warn');
+      if (!ts.length) return null;
+      if (newVerItem() && clickIt(newVerItem())) return { ok: true, how: 'tombol' };
+      for (let i = 0; i < Math.min(ts.length, 4); i++) { if (await viaMenu(ts[i])) return { ok: true, how: i ? 'menu-' + (i + 1) : 'menu' }; }
+      // ketuk barisnya: titik tiga muncul di baris itu, atau halaman detail skill terbuka
+      const t = ts[0];
+      try { (t.closest('a') || t).click(); } catch (_) {}
+      await sleep(2200);
+      if (newVerItem() && clickIt(newVerItem())) return { ok: true, how: 'detail' };
+      const t2 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0] || t;
+      if (await viaMenu(t2)) return { ok: true, how: 'klik-baris-menu' };
+      if (await waitFor(newVerItem, 3000, 250) && clickIt(newVerItem())) return { ok: true, how: 'detail-lambat' };
+      { const t3 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0]; if (t3) hover(t3); await sleep(600); }
+      if (await viaMenu(titles()[0] || t2)) return { ok: true, how: 'cari-ulang-menu' };
+      return { fail: true };
+    };
+    // Jalur cadangan: sidebar "Your library" (atau "Library"), lalu "Plugins", lalu cari lagi
+    const toLibrary = async () => {
+      const lib = clickables().find((x) => /^(your library|library)$/i.test(lbl(x)));
+      if (!lib) { sk('Your library tidak ada', null, 'warn'); return false; }
+      sk('Jalur cadangan: Your library', desc(lib), 'warn');
+      try { lib.click(); } catch (_) { return false; }
+      await settle(2500);
+      const pl = clickables().find((x) => /^plugins?$/i.test(lbl(x)));
+      if (pl) { sk('Ketuk Plugins', desc(pl), 'warn'); try { pl.click(); } catch (_) {} await settle(2500); }
+      return true;
+    };
+
+    let res = null;
+    if (await byTitle()) res = await openFromTitles();
+    if (!res || res.fail) {
+      const hadTitle = !!(res && res.fail);
+      if (await toLibrary()) {
+        if (await byTitle()) { const r2 = await openFromTitles(); if (r2) res = r2; }
+      }
+      if (!res) return { absent: true, snap: listSnap() };   // tidak ketemu di semua jalur: pemanggil menjalankan skenario Add
+      if (res.fail) return { stop: { outcome: 'fail', text: 'why:skill-newversion-button ' + where() + (hadTitle ? ' judul=ada' : ''), cards: diag() } };
     }
-    const ts = titles();
-    sk(`Judul cocok di halaman: ${ts.length}`, { dicari: wants, cocok: ts.slice(0, 6).map(desc), url: location.href }, ts.length === 1 ? 'page' : 'warn');
-    if (!ts.length) return { absent: true, snap: listSnap() };
-    const t = ts[0];
-    // (1) langsung, (2) menu titik tiga baris
-    if (newVerItem() && clickIt(newVerItem())) return { ok: true, how: 'tombol' };
-    if (await viaMenu(t)) return { ok: true, how: 'menu' };
-    // (3) ketuk barisnya: titik tiga muncul di baris itu, atau halaman detail skill terbuka
-    try { (t.closest('a') || t).click(); } catch (_) {}
-    await sleep(2200);
-    if (newVerItem() && clickIt(newVerItem())) return { ok: true, how: 'detail' };
-    const t2 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0] || t;
-    if (await viaMenu(t2)) return { ok: true, how: 'klik-baris-menu' };
-    if (await waitFor(newVerItem, 3000, 250) && clickIt(newVerItem())) return { ok: true, how: 'detail-lambat' };
-    // baris sudah diketuk dan titik tiga masih belum terdeteksi: cari lagi judul skill di halaman, hover, lalu coba semua titik tiga
-    { const t3 = titles()[0] || [...document.querySelectorAll('h1, h2')].filter(vis)[0]; if (t3) hover(t3); await sleep(600); }
-    if (await viaMenu(titles()[0] || t2)) return { ok: true, how: 'cari-ulang-menu' };
-    return { stop: { outcome: 'fail', text: 'why:skill-newversion-button ' + where(), cards: diag() } };
+    return res;
   }
 
   async function installSkill(help) {
@@ -1403,9 +1449,13 @@
     {
       const wants = String(help.expect || '').split('|').map((x) => normName(x)).filter(Boolean);
       const dl = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter(vis).map(txt).join(' ');
-      await waitFor(() => dl(), 4000, 250);
+      await waitFor(() => /upload a new version of/i.test(dl()), 8000, 250);   // dialog bisa masih "Loading"
       const head = normName(dl()).slice(0, 80);
-      if (!wants.some((w) => head.includes('uploadanewversionof' + w))) {
+      // v2.20: bandingkan seluruh judul dialog dengan nama skill (awalan saja menyamakan "Pdf" dengan "Pdf reading"); tanpa elemen judul: cara lama
+      const hd = [...document.querySelectorAll('[role="dialog"] h1, [role="dialog"] h2, [role="dialog"] h3, [role="dialog"] [role="heading"], [role="alertdialog"] h2, [role="alertdialog"] [role="heading"]')].filter(vis).map(txt).find((x) => /upload a new version of/i.test(x));
+      const rest = hd ? normName(hd.replace(/^.*?upload a new version of/i, '')) : '';
+      const okTarget = (hd && rest && wants.includes(rest)) || wants.some((w) => (!hd || w.length >= 8) && head.includes('uploadanewversionof' + w));
+      if (head.includes('uploadanewversionof') && !okTarget) {
         sk('Dialog salah sasaran, ditutup', { dialog: dl().slice(0, 100), dicari: wants }, 'warn');
         const cb = [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].filter(vis).find((x) => /^(cancel|batal|close|tutup)\b/i.test(((x.getAttribute('aria-label') || '') + ' ' + txt(x)).trim()));
         try { if (cb) cb.click(); else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (_) {}
