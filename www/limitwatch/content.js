@@ -1302,7 +1302,11 @@
   // (1) langsung di halaman, (2) di menu titik tiga baris itu, (3) setelah baris dibuka (halaman detail), langsung atau lewat titik tiga di sana.
   // Skill tidak ada di daftar: { absent: true } (pemanggil memasang biasa). Tombol tidak ketemu: gagal dengan daftar tombol yang terlihat.
   const NEWVER_RE = /(upload|unggah)\s+(a\s+)?(new|newer|baru)\s+(version|versi)|(upload|unggah)\s+(version|versi)\s+(baru)|new version|versi baru/i;
-  async function openNewVersion(help) {
+  // v2.20: mode 'delete' memakai pencarian baris yang sama persis (tab Skills, Show all, judul persis, titik tiga, halaman detail, Your library),
+  // tetapi yang diketuk item "Delete", bukan "Upload new version". Item Delete hanya diterima di dalam menu baris itu, atau di halaman detail
+  // yang judul h1/h2-nya persis nama skill (tombol "Delete" sembarang di halaman tidak disentuh).
+  async function openNewVersion(help, mode) {
+    const del = mode === 'delete';
     const wants = String(help.expect || '').split('|').map((x) => normName(x)).filter(Boolean);
     const lbl = (b) => ((b.getAttribute('aria-label') || '') + ' ' + txt(b)).trim();
     const clickables = () => [...document.querySelectorAll('button, [role="menuitem"], [role="button"], a')].filter(vis);
@@ -1314,9 +1318,13 @@
     const MORE_RE = /more|option|menu|action|opsi|lainnya|^[.…⋯·\s]+$/i;
     const diag = () => 'tombol: ' + clickables().filter((b) => !b.closest('nav, aside, [role="navigation"]')).map(lbl).filter(Boolean).slice(0, 25).map((x) => x.slice(0, 28)).join(' | ');
     const listSnap = () => { const m = document.querySelector('main') || document.body; return 'teks halaman: ' + String((m && m.innerText) || '').replace(/\s+/g, ' ').slice(0, 520); };
+    const DEL_RE = /^(delete|hapus|remove)$/i;
+    const ITEM_RE = del ? DEL_RE : NEWVER_RE;
+    const onDetail = () => del && [...document.querySelectorAll('h1, h2')].some((h) => vis(h) && !h.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]') && wants.includes(normName(txt(h))));
+    const delOk = (e) => !del || !!e.closest('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]') || (onDetail() && !!e.closest('button, [role="button"]'));
     const newVerItem = () => [...document.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div, span')]
-      .filter((e) => vis(e) && NEWVER_RE.test(txt(e)) && txt(e).length < 60 && ![...e.children].some((c) => NEWVER_RE.test(txt(c))))[0];
-    const clickIt = (e) => { sk('Klik "Upload new version"', desc(e), 'warn'); try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
+      .filter((e) => vis(e) && ITEM_RE.test(txt(e)) && txt(e).length < (del ? 20 : 60) && ![...e.children].some((c) => ITEM_RE.test(txt(c))) && delOk(e))[0];
+    const clickIt = (e) => { sk(del ? 'Klik "Delete"' : 'Klik "Upload new version"', desc(e), 'warn'); try { (e.closest('[role="menuitem"], [role="option"], button, a, li') || e).click(); return true; } catch (_) { return false; } };
     const moreBtnNear = (t) => {
       for (let n = t.parentElement, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
         const bs = [...n.querySelectorAll('button, [role="button"]')].filter((b) => vis(b) && !b.contains(t) && !t.contains(b));
@@ -1354,7 +1362,7 @@
     };
 
     if (!wants.length) return { stop: { outcome: 'fail', text: 'why:skill-no-name nama skill kosong' } };
-    phase('skill:versi-baru');
+    phase(del ? 'skill:hapus' : 'skill:versi-baru');
     await waitFor(() => pageLen() > 300 || isLoggedOut(), 60000, 400);
     if (isLoggedOut()) return { stop: { outcome: 'loggedout', text: '' } };
     if (isChallenge()) return { stop: { outcome: 'fail', text: 'why:challenge ' + where() } };
@@ -1431,13 +1439,58 @@
     return res;
   }
 
+  // v2.20: hapus skill dengan prosedur yang sama dengan update: cari baris dengan judul PERSIS (openNewVersion mode 'delete'), ketuk Delete,
+  // pastikan dialog konfirmasi memang untuk skill ini, setujui, tunggu barisnya hilang. Ulang maksimal 3 kali (baris kembar); baris tidak ada lagi = selesai.
+  const DEL_OK_RE = /deleted|removed|dihapus|terhapus/i;
+  async function removeSkill(help) {
+    const wants = String(help.expect || '').split('|').map((x) => normName(x)).filter(Boolean);
+    if (!wants.length) return { outcome: 'fail', text: 'why:skill-no-name nama skill kosong, tidak ada yang dihapus' };
+    const dlgs = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].filter(vis);
+    const rowCount = () => [...document.querySelectorAll('a, h1, h2, h3, h4, h5, p, span, div')].filter((e) => vis(e) && !e.closest('[role="dialog"], [role="alertdialog"], [role="menu"], nav, aside, [role="navigation"]') && wants.includes(normName([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('')))).length;
+    const toastTxt = () => [...document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [class*="toast" i]')].filter(vis).map(txt).join(' ');
+    let removed = 0;
+    for (let k = 0; k < 3; k++) {
+      const o = await openNewVersion(help, 'delete');
+      if (o.stop) return removed ? { outcome: 'fail', text: 'why:skill-delete-partial dihapus=' + removed + ' lalu: ' + String(o.stop.text || '').slice(0, 120), cards: o.stop.cards } : o.stop;
+      if (o.absent) break;   // tidak ketemu di semua jalur: tidak ada (lagi) di akun ini
+      sk('Jalur hapus', 'item Delete ditemukan lewat: ' + o.how);
+      const before = rowCount(), url0 = location.pathname;
+      await waitFor(() => dlgs().length > 0, 8000, 250);
+      if (dlgs().length) {
+        // dialog harus untuk skill ini ("Delete <nama>?"); salah sasaran: tutup, jangan hapus apa pun
+        const dl = dlgs().map(txt).join(' ');
+        const hd = [...document.querySelectorAll('[role="dialog"] h1, [role="dialog"] h2, [role="dialog"] h3, [role="dialog"] [role="heading"], [role="alertdialog"] h2, [role="alertdialog"] [role="heading"]')].filter(vis).map(txt).find((x) => /(delete|remove|hapus)/i.test(x));
+        const cand = hd ? normName(hd.replace(/^\s*(delete|remove|hapus)\s+(skill|plugin)?\s*/i, '')) : '';
+        const okT = (cand && wants.includes(cand)) || wants.some((w) => (!hd || w.length >= 8) && normName(dl).includes(w));
+        if (!okT) {
+          sk('Dialog hapus salah sasaran, ditutup', { dialog: dl.slice(0, 100), dicari: wants }, 'warn');
+          const cb = [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].filter(vis).find((x) => /^(cancel|batal|close|tutup)\b/i.test(((x.getAttribute('aria-label') || '') + ' ' + txt(x)).trim()));
+          try { if (cb) cb.click(); else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (_) {}
+          return { outcome: 'fail', text: 'why:skill-wrong-target ' + where() + ' dialog=' + dl.slice(0, 80) };
+        }
+        const cbtn = [...dlgs()[0].querySelectorAll('button')].filter(vis).find((x) => !x.disabled && x.getAttribute('aria-disabled') !== 'true' && /^(delete|hapus|remove|confirm|yes|ya)\b/i.test(((x.getAttribute('aria-label') || '') + ' ' + txt(x)).trim()));
+        if (!cbtn) return { outcome: 'fail', text: 'why:skill-delete-confirm ' + where(), cards: 'tombol dialog: ' + [...dlgs()[0].querySelectorAll('button')].filter(vis).map(txt).join(' | ').slice(0, 160) };
+        sk('Klik konfirmasi hapus', desc(cbtn)); try { cbtn.click(); } catch (_) {}
+      }
+      // tunggu: dialog tertutup dan baris berkurang / halaman pindah / toast "deleted"
+      const end = Date.now() + 25000; let done = false;
+      while (Date.now() < end) {
+        await sleep(800);
+        const al = toastTxt();
+        const bad = SKILL_ERR_RE.exec(al);
+        if (bad) return { outcome: 'fail', text: 'why:skill-delete-error ' + al.slice(0, 160) };
+        if (!dlgs().length && (rowCount() < before || location.pathname !== url0 || DEL_OK_RE.test(al))) { done = true; break; }
+      }
+      if (!done) return { outcome: 'fail', text: 'why:skill-delete-timeout ' + where() + ` baris=${rowCount()}/${before}`, cards: 'toast: ' + (toastTxt().slice(0, 90) || '-') };
+      removed++;
+      await sleep(1500);
+    }
+    return removed ? { outcome: 'skill-removed', text: `dihapus (${removed})` } : { outcome: 'skill-none', text: 'tidak ditemukan di akun ini' };
+  }
+
   async function installSkill(help) {
     // Hapus skill (v2.18): hanya baris yang judulnya persis sama dengan nama skill; tidak memasang apa pun
-    if (help.baitCmd === 'remove') {
-      const o = await deleteOldSkill(help);
-      if (o.stop) return o.stop;
-      return /dihapus/.test(o.note || '') ? { outcome: 'skill-removed', text: o.note } : { outcome: 'skill-none', text: o.note || '' };
-    }
+    if (help.baitCmd === 'remove') return removeSkill(help);
     const update = help.baitCmd === 'update';
     if (!update) return installSkill0(help, false, false);
     const o = await openNewVersion(help);
