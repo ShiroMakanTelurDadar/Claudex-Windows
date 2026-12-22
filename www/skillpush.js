@@ -5,7 +5,6 @@
   'use strict';
   const RC = window.RelayCore;
   const R = () => window.Relay;
-  const tr = (level, msg, data) => { try { window.SkillTrace.log(level, msg, data); } catch (_) {} };
   const g = () => (typeof P !== 'undefined' && P.GeckoBrowser) || null;
   const SKILL_DIR = '_skill';
   // Alamat unggah langsung dicoba dulu (tanpa klik Add > Upload plugin). Kalau tombol/input unggah tidak ketemu di sana
@@ -51,7 +50,6 @@
   };
   const noteInstall = (skill, accName, ver, fileName, kept) => {
     const o = readLog(); const e = o[skill] || { at: 0, accounts: [] };
-    tr('warn', `CATATAN DITULIS: "${skill}" ditandai terpasang di "${accName}"`, { versi: ver || '', file: fileName || '', tanpaUnggah: !!kept, sebelum: (e.accVer || {})[accName] });
     e.at = Date.now(); if (!e.accounts.includes(accName)) e.accounts.push(accName);
     e.accVer = e.accVer || {};
     if (kept) { if (!(accName in e.accVer)) e.accVer[accName] = ''; o[skill] = e; writeLog(o); return; }   // 'sudah ada': tidak ada unggahan, versi tercatat tidak boleh naik
@@ -110,17 +108,9 @@
     const G = g();
     if (cancelReq) return { ok: false, kind: 'fail', msg: 'dibatalkan' };
     let res;
-    try { window.SkillTrace.setAccount(shortName(a.name)); } catch (_) {}
-    const same = accounts.filter((x) => x.name === a.name).length;
-    if (same > 1) tr('warn', `Ada ${same} akun bernama "${a.name}". Catatan disimpan per NAMA, jadi akun-akun ini tercampur.`);
-    tr('info', 'Mulai akun', { id: a.id, nama: a.name, skill: skillName, file: file.name, judulDicari: expectOf(skillName, '', file.titles), catatan: readLog()[skillName] || null });
     const run = async (o) => {
-      tr('info', `Buka sesi: command=${o.command}`, { url: o.url });
       let r;
       try { r = await G.bait(o); } catch (e) { r = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
-      const v = RC.skillVerdict(r);
-      tr(v.kind === 'ok' ? 'ok' : 'err', `Hasil sesi: state=${r.state} -> ${v.label}`, { text: r.text, error: r.error, url: r.url, cards: r.cards });
-      if (r.diag) tr('info', 'Diagnostik sesi', r.diag);
       return r;
     };
     res = await run({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'update', expect: expectOf(skillName, '', file.titles), uploads: [file.path], timeoutMs: TIMEOUT + 90000 });
@@ -164,7 +154,7 @@
     if (!e.accounts.length) delete o[skill];
     writeLog(o);
   };
-  // v2.20: sama seperti Pasang skill: skill dipilih dari FILE (nama dibaca dari SKILL.md), dari SERVER (daftar paket), atau dari catatan "List skill".
+  // v2.20: sama seperti Pasang skill: skill dipilih dari FILE (nama dibaca dari SKILL.md), dari SERVER (daftar paket), atau dari catatan "Daftar".
   // Judul yang dicari = nama dari SKILL.md + nama server + nama file, persis seperti saat memasang. Akun dikerjakan satu per satu,
   // ketuk dua kali untuk menghapus, tidak jalan bila ada proyek estafet / pengecekan akun.
   function openRemove(def) {
@@ -173,7 +163,7 @@
     def = typeof def === 'string' ? { name: def, titles: [] } : (def || {});
     let key = String(def.name || ''), extra = (def.titles || []).slice();
     const nameIn = el('input', { type: 'text', class: 'afld', value: (extra[0] || prettyName(key)), placeholder: 'judul skill di claude.ai, mis. Laporan akademik', autocomplete: 'off', spellcheck: 'false' });
-    const outEl = el('pre', { class: 'rlog', text: 'Pilih file, skill dari server, atau ketik judul skill. Lalu pilih akun dan ketuk Hapus. Hanya skill dengan judul persis sama yang dihapus.' });
+    const outEl = el('pre', { class: 'rlog', text: 'Belum ada proses.' });
     let sel = accounts.filter((a) => !(a.check && a.check.state === 'loggedout')).map((a) => a.id);
     const poolEl = el('div', { class: 'rpool spool' });
     let rbusy = false, armed = false;
@@ -218,14 +208,13 @@
     const m = R().modal(
       el('b', { class: 'stitle', text: '🗑 Hapus skill dari akun' }),
       el('div', { class: 'rbtns sbtns' },
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Pilih file .skill', onclick: () => { if (!rbusy) fileIn.click(); } }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Dari server', onclick: () => { if (!rbusy) fromServer(); } }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'List skill', onclick: () => { if (!rbusy) fromLog(); } }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Log proses', onclick: () => { try { window.SkillTrace.open(); } catch (_) {} } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Pilih file', onclick: () => { if (!rbusy) fileIn.click(); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Server', onclick: () => { if (!rbusy) fromServer(); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Daftar', onclick: () => { if (!rbusy) fromLog(); } }),
       ), fileIn,
       el('div', { class: 'slabel', text: 'Judul skill di daftar Plugins claude.ai (samakan persis dengan yang tampil)' }), nameIn,
       el('div', { class: 'slabel', text: 'Pilih akun' }), poolEl,
-      el('div', { class: 'hint2', text: 'Dibuka di claude.ai/plugins lewat sesi tersembunyi, sama seperti Pasang skill, tetapi yang diketuk Delete (bukan Upload new version). Hanya baris yang judulnya persis sama yang dihapus (maksimal 3 baris kembar per akun), dan dialog konfirmasi harus menyebut skill itu. Penghapusan tidak bisa dibatalkan. Setelah itu pasang ulang lewat Pasang skill.' }),
+      el('div', { class: 'hint2 sguide', text: '1. Pilih skill lewat Pilih file, Server, atau Daftar.\n2. Centang akun.\n3. Ketuk Hapus dua kali. Penghapusan tidak bisa dibatalkan.' }),
       outEl,
       el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => { cancelReq = true; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) {} m.remove(); } }),
@@ -248,12 +237,10 @@
       const lines = []; const show = () => { outEl.textContent = lines.join('\n'); };
       let okN = 0, failN = 0;
       try {
-        try { await window.SkillTrace.start(`Hapus "${nm}" dari ${list.length} akun`); } catch (_) {}
         for (let i = 0; i < list.length; i++) {
           const a = list[i];
           if (cancelReq) { lines.push('Dibatalkan.'); break; }
           lines.push(`(${i + 1}/${list.length}) ${shortName(a.name)} ...`); show();
-          try { window.SkillTrace.setAccount(shortName(a.name)); } catch (_) {}
           const r = await removeOne(a, nm, extra, logKey);
           lines[lines.length - 1] = `(${i + 1}/${list.length}) ${shortName(a.name)}: ${r.label}${r.detail ? ' · ' + r.detail : ''}`;
           if (r.ok) { okN++; forgetInstall(logKey, a.name); } else { failN++; if (r.cards) lines.push('   ' + String(r.cards).slice(0, 300)); }
@@ -261,7 +248,7 @@
           if (r.kind === 'busy') { lines.push('Sesi tersembunyi sedang dipakai. Berhenti.'); break; }
         }
         lines.push('', `Selesai: ${okN} akun beres, ${failN} gagal. Cek di claude.ai/plugins bahwa skill sudah hilang sebelum memasang ulang.`); show();
-      } finally { rbusy = false; busy = false; checking = false; goB.textContent = 'Hapus'; try { window.SkillTrace.end(); } catch (_) {} }
+      } finally { rbusy = false; busy = false; checking = false; goB.textContent = 'Hapus' }
     };
   }
 
@@ -269,7 +256,7 @@
     migrateLog();
     if (!ready()) { toast('Butuh APK terbaru.'); return; }
     if (!accounts.length) { toast('Tambahkan akun dulu.'); return; }
-    const outEl = el('pre', { class: 'rlog', text: 'pilih file (.skill / .Zip / .md) untuk dipasang pada semua akun yang terpilih' });
+    const outEl = el('pre', { class: 'rlog', text: 'Belum ada proses.' });
     const nameEl = el('div', { class: 'hint2', text: '' });
     const titleIn = el('input', { type: 'text', class: 'afld', placeholder: 'Judul di claude.ai, mis. Laporan akademik', autocomplete: 'off', spellcheck: 'false' });
     const titleLbl = el('div', { class: 'slabel', text: 'Judul skill di daftar Plugins claude.ai (dipakai aplikasi untuk mencari; samakan persis dengan yang tampil)' });
@@ -290,7 +277,7 @@
       const have = e && e.accVer ? [...new Set(accounts.filter((a) => pool.includes(a.id)).map((a) => (e.accVer || {})[a.name]).filter(Boolean))].join(', ') : '';
       nameEl.textContent = chosen
         ? `${chosen.name} · ${(chosen.size / 1048576).toFixed(1)} MB · nama skill: ${prettyName(skillOf()) || '?'} · versi file: ${fileVer() || 'tidak terdeteksi'}${have ? ' · terpasang: ' + have : ''}${(readLog()[skillOf()] || {}).file ? ' · file terakhir: ' + readLog()[skillOf()].file : ''}${updList().length ? ' · akan diperbarui (Upload new version)' : ''}${!updList().length && skipList().length ? ' · akan dibatalkan: versi sama/lebih lama' : ''}`
-        : 'Belum ada file. File disimpan sementara dan dihapus otomatis setelah semua akun terpasang.';
+        : 'Belum ada file.';
       syncBtn();
     };
     const dropFile = async () => { if (chosen) await R().fs.del(chosen.path).catch(() => {}); chosen = null; describe(); };
@@ -325,19 +312,17 @@
     const m = R().modal(
       el('b', { class: 'stitle', text: '🧩 Pasang skill ke akun' }),
       el('div', { class: 'rbtns sbtns' },
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Pilih file .skill', onclick: () => fileIn.click() }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Buang file', onclick: async () => { if (busy) return; await dropFile(); okSet.clear(); toast('File sementara dihapus.'); } }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'List skill', onclick: showList }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Log proses', onclick: () => { try { window.SkillTrace.open(); } catch (_) {} } }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Hapus skill', onclick: () => { if (busy) return; openRemove({ name: skillOf() || '', titles: (chosen && chosen.titles) || [] }); } }),
-        el('button', { type: 'button', class: 'btn-g rb', text: 'Reset catatan', onclick: () => {
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Pilih file', onclick: () => fileIn.click() }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Daftar', onclick: showList }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Hapus', onclick: () => { if (busy) return; openRemove({ name: skillOf() || '', titles: (chosen && chosen.titles) || [] }); } }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Reset', onclick: () => {
           if (busy) return;
           if (!chosen) { toast('Pilih file dulu supaya nama skill diketahui.'); return; }
           const o = readLog(); delete o[skillOf()]; writeLog(o); okSet.clear(); describe(); toast('Catatan skill ' + (skillOf() || '?') + ' dihapus.');
         } }),
       ), fileIn, nameEl, titleLbl, titleIn,
       el('div', { class: 'slabel', text: 'Pilih akun (akun yang belum login akan di lewati)' }), poolEl,
-      el('div', { class: 'hint2', text: 'Dipasang lewat claude.ai/plugins/new/upload (cadangan: claude.ai/plugins > Add > Upload plugin). Skill butuh Code execution menyala di tiap akun (tidak diubah aplikasi). Aplikasi mencatat nama file terakhir yang terpasang dan membandingkan versinya dengan file baru: versi sama atau lebih lama dibatalkan (kecuali pemasangan pertama di akun itu). Versi lebih tinggi: aplikasi membuka claude.ai/plugins, ketuk Upload new version, jatuhkan file, setujui konfirmasi (tanpa menghapus skill lama). Kalau claude.ai sudah punya skill itu tetapi aplikasi belum punya catatan, update dijalankan juga. Tombol Reset catatan menghapus catatan skill ini (mis. skill dihapus manual di claude.ai).' }),
+      el('div', { class: 'hint2 sguide', text: '1. Aktifkan Code execution di tiap akun.\n2. Ketuk Pilih file (.skill, .zip, atau .md).\n3. Centang akun yang sudah login.\n4. Ketuk Pasang (atau Update), tunggu sampai selesai.' }),
       outEl,
       el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn-g rb', text: 'Tutup', onclick: () => { cancelReq = true; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) {} m.remove(); } }),
@@ -346,7 +331,7 @@
     );
     startB.onclick = async () => {
       if (busy) { cancelReq = true; startB.textContent = 'Membatalkan...'; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) {} return; }
-      if (!chosen) { toast('Pilih file .skill dulu.'); return; }
+      if (!chosen) { toast('Pilih file dulu.'); return; }
       const list = accounts.filter((a) => pool.includes(a.id) && !okSet.has(a.id));
       if (!list.length) { toast(pool.length ? 'Semua akun terpilih sudah terpasang.' : 'Pilih minimal satu akun.'); return; }
       if (typeof checking !== 'undefined' && checking) { toast('Sedang mengecek akun, tunggu sebentar.'); return; }
@@ -358,20 +343,18 @@
       // v2.10: bandingkan nama file baru dengan catatan; akun yang versinya sama/lebih lama dibatalkan
       const skipSet = new Set(); const skipLines = [];
       for (const a of list) { const d = decide(skillName, a.name, ver); if (d.act === 'skip') { skipSet.add(a.id); skipLines.push(`${shortName(a.name)}: dibatalkan, ${d.why}`); } }
-      if (skipSet.size === list.length) { outEl.textContent = 'Pemasangan dibatalkan.\n' + skipLines.join('\n') + '\n\nGunakan file dengan nomor versi lebih tinggi, atau ketuk Reset catatan bila skill sudah dihapus manual di claude.ai.'; toast('Dibatalkan: versi file sama atau lebih lama.', 5000); return; }
+      if (skipSet.size === list.length) { outEl.textContent = 'Pemasangan dibatalkan.\n' + skipLines.join('\n') + '\n\nGunakan file dengan nomor versi lebih tinggi, atau ketuk Reset bila skill sudah dihapus manual di claude.ai.'; toast('Dibatalkan: versi file sama atau lebih lama.', 5000); return; }
       busy = true; cancelReq = false; checking = true; startB.textContent = 'Batal';
       const lines = skipLines.slice();
       const show = () => { outEl.textContent = lines.join('\n'); };
       try {
-        try { await window.SkillTrace.start(`Pasang ${chosen.name} (versi ${ver || '?'}) ke ${list.length} akun`); } catch (_) {}
-        skipLines.forEach((l) => tr('info', l));
         for (let i = 0; i < list.length; i++) {
           const a = list[i];
           if (skipSet.has(a.id)) continue;
           if (cancelReq) { lines.push('Dibatalkan.'); break; }
           lines.push(`(${i + 1}/${list.length}) ${shortName(a.name)} ...`); show();
           const r = await installOne(a, chosen, skillName);
-          lines[lines.length - 1] = `(${i + 1}/${list.length}) ${shortName(a.name)}: ${r.label}${ver && r.ok && r.kind !== 'has' ? ' v' + ver : ''}${r.kind === 'has' ? ' (versi belum diperbarui; ketuk Reset catatan lalu Pasang lagi bila perlu)' : ''}${r.detail ? ' · ' + r.detail : ''}`;
+          lines[lines.length - 1] = `(${i + 1}/${list.length}) ${shortName(a.name)}: ${r.label}${ver && r.ok && r.kind !== 'has' ? ' v' + ver : ''}${r.kind === 'has' ? ' (versi belum diperbarui; ketuk Reset lalu Pasang lagi bila perlu)' : ''}${r.detail ? ' · ' + r.detail : ''}`;
           if (r.ok) { okSet.add(a.id); noteInstall(skillName, a.name, ver, chosen.name, r.kind === 'has'); }
           if (!r.ok && r.cards) lines.push('   ' + String(r.cards).slice(0, 900));
           show();
@@ -380,9 +363,9 @@
         const allOk = accounts.filter((a) => pool.includes(a.id)).every((a) => okSet.has(a.id) || skipSet.has(a.id));
         if (allOk && !cancelReq) { await dropFile(); lines.push('', 'Semua akun terpasang. File sementara dihapus dari penyimpanan aplikasi.'); }
         else lines.push('', `Terpasang ${okSet.size}/${pool.length} akun. File sementara disimpan supaya bisa diulang untuk akun yang gagal (ketuk Pasang lagi), atau pasang manual lewat Plugins > Add > Upload plugin.`);
-        if (okSet.size) lines.push('', `Cek hasil: di chat baru akun itu kirim "jalankan: cat /mnt/skills/user/${skillName}/VERSION" (harus ${ver || 'versi file'}). Kalau masih lama, buka claude.ai/plugins dan periksa apakah ada dua skill ${skillName} (hapus yang lama), lalu ketuk Reset catatan dan Pasang lagi.`);
+        if (okSet.size) lines.push('', `Cek hasil: di chat baru akun itu kirim "jalankan: cat /mnt/skills/user/${skillName}/VERSION" (harus ${ver || 'versi file'}). Kalau masih lama, buka claude.ai/plugins dan periksa apakah ada dua skill ${skillName} (hapus yang lama), lalu ketuk Reset dan Pasang lagi.`);
         show();
-      } finally { busy = false; checking = false; describe(); try { window.SkillTrace.end(); } catch (_) {} }
+      } finally { busy = false; checking = false; describe() }
     };
   }
 
@@ -439,8 +422,6 @@
     const show = () => { outEl.textContent = lines.join('\n'); };
     busy = true; cancelReq = false; checking = true;
     let fails = 0, done = 0;
-    try { await window.SkillTrace.start('Pasang otomatis dari paket'); } catch (_) {}
-    for (const t of todo) tr('info', `Rencana: ${t.name} v${t.ver || '?'}`, { akun: t.list.map((x) => `${x.a.name}${x.upd ? ' (update)' : ''}`), probe: !!t.probe });
     closeB.onclick = () => {
       if (busy) { cancelReq = true; closeB.textContent = 'Membatalkan...'; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) { /* abaikan */ } return; }
       m.remove();
@@ -477,7 +458,7 @@
       }
       lines.push('', cancelReq ? 'Dibatalkan.' : fails ? `Selesai: ${done} terpasang, ${fails} gagal. Ketuk Pasang skill di Control > Premium untuk mengulang.` : `Selesai: ${done} pemasangan berhasil.`);
       show();
-    } finally { busy = false; checking = false; closeB.textContent = 'Tutup'; try { window.SkillTrace.end(); } catch (_) {} }
+    } finally { busy = false; checking = false; closeB.textContent = 'Tutup' }
     return { started: true, ok: !fails && !cancelReq, msg: '' };
   }
   window.SkillPush = { open, auto, installOne, saveFile, openRemove };
