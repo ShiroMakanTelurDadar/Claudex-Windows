@@ -27,7 +27,9 @@
   // bawaannya "Shirovideo" / "Laporan akademik". Nama dari file ikut sebagai cadangan. Banyak judul dipisah "|" (content.js mencocokkan salah satunya).
   const getTitle = (skill) => String((readLog()[skill] || {}).title || '');
   const setTitle = (skill, title) => { const t = String(title || '').trim().slice(0, 60); const o = readLog(); const e = o[skill] || { at: 0, accounts: [] }; if (t) e.title = t; else delete e.title; o[skill] = e; writeLog(o); };
-  const expectOf = (skill, title) => Array.from(new Set([title || getTitle(skill), prettyName(skill), skill].map((x) => String(x || '').trim()).filter(Boolean))).join('|');
+  // v2.20: judul tambahan (extra) = nama di frontmatter SKILL.md dan nama dari server. Judul di claude.ai mengikuti SKILL.md, bukan nama file,
+  // jadi skill apa pun (nama file bebas) tetap ketemu. Tiap nama ikut dalam bentuk aslinya dan bentuk berhuruf besar di depan.
+  const expectOf = (skill, title, extra) => Array.from(new Set([title || getTitle(skill)].concat(extra || [], [prettyName(skill), skill]).reduce((a, x) => a.concat(x, prettyName(x)), []).map((x) => String(x || '').trim()).filter(Boolean))).join('|');
   const canonFile = (skill, ver) => (skill && ver ? `${skill}-v${ver}.skill` : '');
   // Rapikan catatan lama: nama file disesuaikan dengan versi tercatat; versi kosong diisi dari versi tertinggi per akun. Aman diulang.
   function migrateLog() {
@@ -70,7 +72,8 @@
     let safe = String(f.name || 'skill').split(/[\\/]/).pop().trim().replace(/\s+/g, '-').replace(/[^A-Za-z0-9._-]/g, '').replace(/^\.+/, '').slice(0, 80);
     if (!SKILL_EXT_RE.test(safe)) safe += '.skill';
     const u8 = new Uint8Array(await f.arrayBuffer());
-    const realVer = await RC.skillVersionFromBytes(u8);   // versi dari ISI file
+    const meta = await RC.skillMetaFromBytes(u8);   // v2.20: nama + versi dari SKILL.md di dalam file
+    const realVer = (await RC.skillVersionFromBytes(u8)) || meta.version;   // versi dari ISI file (VERSION, lalu version: di SKILL.md)
     const skill = RC.skillNameFromFile(safe);
     const renamed = realVer && skill && /\.(skill|zip)$/i.test(safe) ? canonFile(skill, realVer) : '';
     if (renamed) safe = renamed;   // v2.18: nama file disesuaikan otomatis dengan versi di dalamnya
@@ -85,7 +88,7 @@
       for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
       await fs.writeB64(path, btoa(bin), off > 0);
     }
-    return { path, name: safe, size: u8.length, ver: realVer, origName: f.name };   // ver = versi dari ISI file ('' kalau tidak terbaca)
+    return { path, name: safe, size: u8.length, ver: realVer, origName: f.name, titles: meta.name ? [meta.name] : [] };   // ver = versi dari ISI file ('' kalau tidak terbaca); titles = nama dari SKILL.md
   }
   async function readSaved(path) {
     const r = await g().projRead({ path, b64: true });
@@ -110,7 +113,7 @@
     try { window.SkillTrace.setAccount(shortName(a.name)); } catch (_) {}
     const same = accounts.filter((x) => x.name === a.name).length;
     if (same > 1) tr('warn', `Ada ${same} akun bernama "${a.name}". Catatan disimpan per NAMA, jadi akun-akun ini tercampur.`);
-    tr('info', 'Mulai akun', { id: a.id, nama: a.name, skill: skillName, file: file.name, judulDicari: expectOf(skillName), catatan: readLog()[skillName] || null });
+    tr('info', 'Mulai akun', { id: a.id, nama: a.name, skill: skillName, file: file.name, judulDicari: expectOf(skillName, '', file.titles), catatan: readLog()[skillName] || null });
     const run = async (o) => {
       tr('info', `Buka sesi: command=${o.command}`, { url: o.url });
       let r;
@@ -120,7 +123,7 @@
       if (r.diag) tr('info', 'Diagnostik sesi', r.diag);
       return r;
     };
-    res = await run({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'update', expect: expectOf(skillName), uploads: [file.path], timeoutMs: TIMEOUT + 90000 });
+    res = await run({ accountId: a.id, url: UPDATE_URL, mode: 'skill', command: 'update', expect: expectOf(skillName, '', file.titles), uploads: [file.path], timeoutMs: TIMEOUT + 90000 });
     const absentSnap = (res && res.cards) || '';
     if (!(res && res.state === 'fail' && /why:skill-absent/.test(String(res.text || '')))) {
       const v = RC.skillVerdict(res);
@@ -129,7 +132,7 @@
     let last = null;
     for (const url of SKILL_URLS) {
       if (cancelReq) return { ok: false, kind: 'fail', msg: 'dibatalkan' };
-      res = await run({ accountId: a.id, url, mode: 'skill', command: 'force', expect: expectOf(skillName), uploads: [file.path], timeoutMs: TIMEOUT });
+      res = await run({ accountId: a.id, url, mode: 'skill', command: 'force', expect: expectOf(skillName, '', file.titles), uploads: [file.path], timeoutMs: TIMEOUT });
       last = res;
       const v = RC.skillVerdict(res);
       if (v.kind !== 'fail' || !v.retryUrl) return Object.assign({ ok: v.kind === 'ok' || v.kind === 'has' }, v, { cards: ((v.kind === 'fail' && absentSnap ? 'DAFTAR PLUGINS (skill tidak ketemu di sana): ' + absentSnap + ' || ' : '') + (res.cards || '')).slice(0, 900) });
@@ -164,7 +167,7 @@
   function openRemove(defName) {
     if (!ready()) { toast('Butuh APK terbaru.'); return; }
     if (!accounts.length) { toast('Tambahkan akun dulu.'); return; }
-    const nameIn = el('input', { type: 'text', class: 'afld', value: prettyName(defName || 'shirovideo'), placeholder: 'judul skill di claude.ai, mis. Laporan akademik', autocomplete: 'off', spellcheck: 'false' });
+    const nameIn = el('input', { type: 'text', class: 'afld', value: prettyName(defName || ''), placeholder: 'judul skill di claude.ai, mis. Laporan akademik', autocomplete: 'off', spellcheck: 'false' });
     const outEl = el('pre', { class: 'rlog', text: 'Isi nama skill, pilih akun, lalu ketuk Hapus. Hanya skill dengan judul persis sama yang dihapus.' });
     let sel = accounts.filter((a) => !(a.check && a.check.state === 'loggedout')).map((a) => a.id);
     const poolEl = el('div', { class: 'rpool spool' });
@@ -191,7 +194,7 @@
       if (rbusy) { cancelReq = true; goB.textContent = 'Membatalkan...'; try { const G = g(); G && G.cancelCheck && G.cancelCheck(); } catch (_) {} return; }
       if (busy) { toast('Pemasangan skill sedang berjalan.'); return; }
       const nm = String(nameIn.value || '').trim().toLowerCase();
-      if (!/^[a-z0-9][a-z0-9 ._-]{2,59}$/.test(nm)) { toast('Nama skill tidak valid (minimal 3 karakter huruf/angka).', 4000); return; }
+      if (!/^[\p{L}\p{N}][\p{L}\p{N} ._:-]{0,59}$/u.test(nm) || !nm.replace(/[^\p{L}\p{N}]/gu, '')) { toast('Nama skill tidak valid (isi judul skill seperti yang tampil di claude.ai).', 4000); return; }
       const list = accounts.filter((a) => sel.includes(a.id));
       if (!list.length) { toast('Pilih minimal satu akun.'); return; }
       if (!armed) { armed = true; goB.textContent = `Ketuk lagi: hapus "${nm}" dari ${list.length} akun`; return; }
@@ -229,13 +232,14 @@
     const startB = el('button', { type: 'button', class: 'btn sm rb', text: 'Pasang' });
     const fileVer = () => (chosen ? (chosen.ver || RC.skillVersionFromFile(chosen.name)) : '');   // isi file menang atas nama file
     const skillOf = () => (chosen ? RC.skillNameFromFile(chosen.name) : '');
+    const defTitle = () => ((chosen && chosen.titles && chosen.titles[0]) || prettyName(skillOf()));   // judul bawaan = nama di SKILL.md (itu yang tampil di claude.ai)
     // Akun terpilih yang perlu update (versi file lebih tinggi dari yang tercatat). Tombol berubah jadi "Update" kalau ada.
     const updList = () => (chosen ? accounts.filter((a) => pool.includes(a.id) && !okSet.has(a.id) && needsUpdate(skillOf(), a.name, fileVer())) : []);
     const skipList = () => (chosen ? accounts.filter((a) => pool.includes(a.id) && !okSet.has(a.id) && decide(skillOf(), a.name, fileVer()).act === 'skip') : []);
     const syncBtn = () => { if (!busy) startB.textContent = updList().length ? 'Update' : 'Pasang'; };
     const describe = () => {
-      if (chosen && document.activeElement !== titleIn && !titleIn.dataset.k) { titleIn.value = getTitle(skillOf()) || prettyName(skillOf()); titleIn.dataset.k = skillOf(); }
-      if (chosen && titleIn.dataset.k !== skillOf()) { titleIn.value = getTitle(skillOf()) || prettyName(skillOf()); titleIn.dataset.k = skillOf(); }
+      if (chosen && document.activeElement !== titleIn && !titleIn.dataset.k) { titleIn.value = getTitle(skillOf()) || defTitle(); titleIn.dataset.k = skillOf(); }
+      if (chosen && titleIn.dataset.k !== skillOf()) { titleIn.value = getTitle(skillOf()) || defTitle(); titleIn.dataset.k = skillOf(); }
       const e = chosen ? readLog()[skillOf()] : null;
       const have = e && e.accVer ? [...new Set(accounts.filter((a) => pool.includes(a.id)).map((a) => (e.accVer || {})[a.name]).filter(Boolean))].join(', ') : '';
       nameEl.textContent = chosen
@@ -263,7 +267,7 @@
     })); describe(); };
     paint();
     describe();
-    R().fs.list(SKILL_DIR).then(async (l) => { const f = (l || []).find((x) => SKILL_EXT_RE.test(x.path)); if (f && !chosen) { chosen = { path: SKILL_DIR + '/' + f.path, name: f.path, size: f.size || 0 }; describe(); try { const u8 = await readSaved(chosen.path); const v = u8 ? await RC.skillVersionFromBytes(u8) : ''; if (v && chosen) { chosen.ver = v; describe(); } } catch (_) {} } }).catch(() => {});
+    R().fs.list(SKILL_DIR).then(async (l) => { const f = (l || []).find((x) => SKILL_EXT_RE.test(x.path)); if (f && !chosen) { chosen = { path: SKILL_DIR + '/' + f.path, name: f.path, size: f.size || 0 }; describe(); try { const u8 = await readSaved(chosen.path); const mt = u8 ? await RC.skillMetaFromBytes(u8) : null; const v = u8 ? ((await RC.skillVersionFromBytes(u8)) || (mt && mt.version) || '') : ''; if (chosen) { if (v) chosen.ver = v; if (mt && mt.name) chosen.titles = [mt.name]; describe(); } } catch (_) {} } }).catch(() => {});
     const showList = () => {
       const log = readLog(); const names = Object.keys(log).filter((k) => (log[k].accounts || []).length).sort((a, b) => log[b].at - log[a].at);
       const fmt = (t) => { const d = new Date(t); const p2 = (n) => String(n).padStart(2, '0'); return `${p2(d.getDate())}/${p2(d.getMonth() + 1)} ${p2(d.getHours())}.${p2(d.getMinutes())}`; };
@@ -301,7 +305,8 @@
       if (!list.length) { toast(pool.length ? 'Semua akun terpilih sudah terpasang.' : 'Pilih minimal satu akun.'); return; }
       if (typeof checking !== 'undefined' && checking) { toast('Sedang mengecek akun, tunggu sebentar.'); return; }
       if (R().isRunning && R().isRunning()) { toast('Ada proyek estafet yang berjalan. Tunggu atau hentikan dulu.', 5000); return; }
-      const skillName = RC.skillNameFromFile(chosen.name) || 'shirovideo';
+      const skillName = RC.skillNameFromFile(chosen.name);
+      if (!skillName) { toast('Nama skill tidak terbaca dari nama file.', 4000); return; }
       setTitle(skillName, titleIn.value || prettyName(skillName));
       const ver = fileVer();
       // v2.10: bandingkan nama file baru dengan catatan; akun yang versinya sama/lebih lama dibatalkan
@@ -401,7 +406,7 @@
         const r = await P.skillFile(t.s.name);
         if (!r.ok) { lines[lines.length - 1] = `${t.name}: gagal mengunduh (${r.err})`; fails += t.list.length; show(); continue; }
         // Versi dari ISI file menang atas nama file. Putuskan ulang per akun dengan versi itu.
-        const real = await RC.skillVersionFromBytes(r.bytes);
+        const real = (await RC.skillVersionFromBytes(r.bytes)) || (await RC.skillMetaFromBytes(r.bytes)).version;
         if (real) t.ver = real;
         lines[lines.length - 1] = `${t.name}${t.ver ? ' v' + t.ver : ''}: terunduh${real && real !== RC.skillVersionFromFile(r.file) ? ' (versi dibaca dari isi file; nama file: ' + r.file + ')' : ''}`;
         if (t.probe) markProbe(t.name);
@@ -409,6 +414,7 @@
         t.list = t.list.filter((it) => { const d = RC.skillDecide(readLog()[t.name], it.a.name, t.ver); it.upd = d.act === 'update'; return d.act !== 'skip'; });
         if (!t.list.length) { lines.push(`  semua akun sudah v${t.ver || '?'} atau lebih baru`); show(); continue; }
         const saved = await saveFile(new File([r.bytes], r.file, { type: 'application/octet-stream' }));
+        saved.titles = Array.from(new Set((saved.titles || []).concat([t.s.name]).filter(Boolean)));   // v2.20: nama dari server + dari SKILL.md ikut dicari di claude.ai
         let allOk = true;
         for (let i = 0; i < t.list.length; i++) {
           if (cancelReq) { allOk = false; break; }
