@@ -167,18 +167,11 @@
   const ASSET_BATCH_BYTES = 8 * 1024 * 1024;
   const MODEL_FILE_RE = /\.(glb|gltf|vrm|pmx|fbx)$/i;
   const MODEL_BIN_RE = /(^|\/)public\/model\/[^/]+\.(glb|gltf|vrm|pmx)$/i;
-  const MODEL_SKIP_NOTE = 'MODEL DAN LAMPIRAN: file public/model/*.glb / .vrm / .pmx sengaja TIDAK ikut zip yang dilampirkan supaya unggahan kecil. Laporan HILANG dari `checkpoint.py resume` untuk file itu diabaikan; jangan kerjakan ulang dan jangan memintanya. Pakai nama tulang / morph / animasi dari plan/aset.md. Jangan masukkan file model ke zip tahap.';
-  // items = [{ name, size }] -> [[item, ...], ...]. Berurutan menurut nama; item yang lebih besar dari batas berdiri sendiri.
-  function assetBatches(items, max) {
-    const lim = max || ASSET_BATCH_BYTES;
-    const out = [];
-    let cur = [], sum = 0;
-    for (const it of items.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
-      if (cur.length && sum + it.size > lim) { out.push(cur); cur = []; sum = 0; }
-      cur.push(it); sum += it.size;
-    }
-    if (cur.length) out.push(cur);
-    return out;
+  const MODEL_SKIP_NOTE = 'MODEL DAN LAMPIRAN: file public/model/*.glb / .vrm / .pmx sengaja TIDAK ikut zip yang dilampirkan supaya unggahan kecil. Laporan HILANG dari `checkpoint.py resume` untuk file itu diabaikan; jangan kerjakan ulang dan jangan memintanya. Pakai nama tulang / morph / animasi dari plan/aset.md. Model itu sudah dipindai saat dipasang (public/model/rig.json dan plan/scan/): di tahap Scan model cukup periksa laporan itu, jangan tandai --skip hanya karena file modelnya tidak ada. Jangan masukkan file model ke zip tahap.';
+  // items = [{ name, size }] -> [[item], [item], ...]. Satu model per tahap; narator lebih dulu, sisanya menurut nama.
+  function assetBatches(items) {
+    const rank = (x) => (/narr?at[oe]r/i.test(String(x.name)) ? 0 : 1);
+    return items.slice().sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name))).map((it) => [it]);
   }
   // Tahap pasang untuk satu kiriman. names = isi kiriman ini, all = semua model, k mulai 0.
   function assetBatchStep(names, all, k, n) {
@@ -186,7 +179,7 @@
       title: `Pasang model ${k + 1}/${n}`,
       assetBatch: true,
       instructions: `HANYA pasang dan periksa model kiriman ${k + 1} dari ${n}: ${names.join(', ')}. Semua model pemilik proyek: ${all.join(', ')} (yang lain datang di kiriman lain; jangan diminta, jangan dikarang). ` +
-        'Bila belum ada ruang kerja, buka dengan build_project.py init. Bila narration.mp3 / narration.srt terlampir, salin ke public/. Lampiran lain (naskah, narasi txt, gambar) simpan di folder proyek supaya ikut zip tahap. Pasang model ke public/model/ sesuai perannya (jangan memetakan tulang di sini; tahap Scan model melakukannya), TAMBAHKAN catatan pasang ke plan/aset.md dan aset_peta.json {"nama file asli": "public/..."} tanpa menimpa isi kiriman sebelumnya. ' +
+        'Bila belum ada ruang kerja, buka dengan build_project.py init. Bila narration.mp3 / narration.srt terlampir, salin ke public/. Lampiran lain (naskah, narasi txt, gambar) simpan di folder proyek supaya ikut zip tahap. Pasang model ke public/model/ sesuai perannya (jangan memetakan tulang dengan tangan). Lalu pindai HANYA model ini selagi filenya ada: `python3 scripts/scan_model.py <proyek> --file <nama file hasil pasang>` (di folder skill shirovideo; hasilnya digabung ke public/model/rig.json; lewati untuk .fbx / .pmx). Sertakan public/model/rig.json dan plan/scan/ di zip tahap. TAMBAHKAN catatan pasang ke plan/aset.md dan aset_peta.json {"nama file asli": "public/..."} tanpa menimpa isi kiriman sebelumnya. ' +
         'Jangan kerjakan tahap skill lain. Jangan masukkan file model ke zip. Satu chat pendek.',
     };
   }
