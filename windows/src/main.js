@@ -650,7 +650,9 @@ const plugins = {
         command: a.command || '', timeoutMs: a.timeoutMs, uploads: Array.isArray(a.uploads) ? a.uploads : [], expect: a.expect || '', project: a.project || '',
       });
     },
-    workLive: () => ({ active: !!run, partial: run ? run.workPartial : '', fase: diag.phase, detik: run ? Math.round((now() - diag.up0) / 1000) : 0 }),
+    workLive: () => ({ active: !!run, partial: run ? run.workPartial : '', fase: diag.phase, detik: run ? Math.round((now() - diag.up0) / 1000) : 0,
+      upOn: !!(run && run.upStart), upDetik: run ? Math.round(uploadMs(run) / 1000) : 0,
+      upByte: run ? run.uploads.reduce((n, f) => { try { return n + fs.statSync(f).size; } catch (_) { return n; } }, 0) : 0 }),
     takePending: () => { const items = PENDING.map((p) => ({ accountId: p[0], state: p[1], text: p[2], url: p[3], at: p[4] })); PENDING.length = 0; return { items }; },
     setUploads: () => undefined,
     // Berkas
