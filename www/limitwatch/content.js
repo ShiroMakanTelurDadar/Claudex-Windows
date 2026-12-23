@@ -342,26 +342,33 @@
       }
     };
     const submitted = () => !!stopBtn() || (composer() ? !composerText(composer()) : hasMessages());   // kolom chat hilang sesaat tanpa pesan = belum terkirim
+    // Chat baru: URL pindah ke /chat/... = pesan sudah terkirim, walau halaman chat belum selesai digambar
+    const startNew = location.pathname === '/new';
+    const sudah = () => submitted() || (startNew && /^\/chat\//.test(location.pathname));
+    const BTN_WAIT_MS = 5 * 60 * 1000;   // di bawah batas sesi aplikasi, supaya diagnosa tombol sempat dilaporkan
     // Sampai 3 putaran: tunggu tombol kirim menyala, tekan, tunggu pesan terkirim. Putaran berikutnya mencoba Enter juga.
     for (let attempt = 0; attempt < 3; attempt++) {
       phase('kirim:tunggu-tombol' + (attempt ? '#' + (attempt + 1) : ''));
       const t0 = Date.now();
       // Dengan lampiran, tombol yang ada tapi nonaktif ditunggu sampai 60 detik. Kalau tombol kirim tidak ada sama sekali (tampilan berubah), jangan menunggu lama.
       // Dengan lampiran, tombol kirim bisa hilang / nonaktif beberapa detik selama lampiran diproses: jangan menganggap "tidak ada" sebelum 45 detik
-      let b = await waitFor(() => sendBtn() || (!sendBtnAny() && Date.now() - t0 > (hasAttach ? ATTACH_WAIT_MS : 6000) ? 'none' : null), attempt === 0 ? (hasAttach ? ATTACH_WAIT_MS : 4000) : (hasAttach ? ATTACH_WAIT_MS : 10000), 200);
+      let b = await waitFor(() => (attempt && sudah() ? 'sent' : null) || sendBtn() || (!sendBtnAny() && Date.now() - t0 > (hasAttach ? ATTACH_WAIT_MS : 6000) ? 'none' : null), attempt === 0 ? (hasAttach ? BTN_WAIT_MS : 4000) : (hasAttach ? BTN_WAIT_MS : 10000), 200);
+      if (b === 'sent') return '';   // terkirim terlambat (koneksi lambat): jangan menunggu tombol lagi
       if (b === 'none') b = null;
       // Tombol kirim bisa sudah menyala walau lampiran masih "Uploading...": tunggu unggahan tuntas dulu
       if (hasAttach && !(await waitUploadDone('sebelum-kirim'))) return 'upload-too-slow';
+      if (attempt && sudah()) return '';   // bisa terkirim selama menunggu unggahan: jangan kirim dua kali
       b = sendBtn() || b;
       phase('kirim:klik' + (attempt ? '#' + (attempt + 1) : ''));
       if (b) click(b); else pressEnter();
       phase('kirim:tunggu-terkirim');
-      if (await waitFor(submitted, 4500, 150)) return '';
+      if (await waitFor(sudah, 4500, 150)) return '';
       if (b) {   // tombol sudah ditekan tapi belum terkirim: coba Enter
         pressEnter();
-        if (await waitFor(submitted, 3000, 150)) return '';
+        if (await waitFor(sudah, 3000, 150)) return '';
       }
     }
+    if (sudah()) return '';
     const any = sendBtnAny();
     lastSendDiag = `kirimBtn=${any ? (isOff(any) ? 'nonaktif' : 'aktif') : 'tidak-ada'} lampiran=${hasAttach ? 1 : 0} tombol=[${buttons().map(labelOf).filter(Boolean).slice(-8).map((x) => x.slice(0, 20)).join('|')}]`;
     return 'not-submitted';
