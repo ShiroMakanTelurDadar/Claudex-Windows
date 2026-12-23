@@ -169,6 +169,26 @@
 
   // Kemajuan langsung: salinan balasan Claude yang sedang mengalir di sesi tersembunyi + fase + lama. Hanya mengubah teks satu gelembung.
   const FASE = { 'tunggu-composer': 'membuka chat', siap: 'siap', loginHelp: 'menyambung', unggah: 'mengunggah lampiran', kirim: 'mengirim prompt', kerja: 'Claude menulis', unduh: 'mengunduh zip', data: 'mengambil data chat' };
+  // Status unggah. Persen = PERKIRAAN dari kecepatan unggahan sebelumnya (claude.ai tidak memberi persen asli), ditahan di 95%.
+  const RATE_KEY = 'claudex.upRate';   // byte per detik
+  const upRate = () => { try { return Number(localStorage.getItem(RATE_KEY)) || 0; } catch (_) { return 0; } };
+  let upSeen = null;   // unggahan yang sedang diamati: { byte, detik }
+  function upInfo(r) {
+    if (r.upOn && r.upByte > 0) {
+      upSeen = { byte: r.upByte, detik: r.upDetik };
+      const rate = upRate();
+      const pct = rate ? Math.min(95, Math.floor((r.upDetik * rate * 100) / r.upByte)) : null;
+      const est = rate ? ` · ±${pct}% dari perkiraan ${RC.fmtDur((r.upByte / rate) * 1000)}` : ' · belum ada data kecepatan';
+      return { pct, text: `Mengunggah ${(r.upByte / 1048576).toFixed(1)} MB · ${RC.fmtDur(r.upDetik * 1000)}${est}` };
+    }
+    // Unggahan tuntas (fase kerja): catat kecepatannya untuk perkiraan berikutnya
+    if (upSeen && String(r.fase || '').startsWith('kerja')) {
+      if (r.upDetik >= 5) { try { localStorage.setItem(RATE_KEY, String(Math.round(upSeen.byte / r.upDetik))); } catch (_) {} }
+      upSeen = null;
+    }
+    return null;
+  }
+
   async function liveUpdate() {
     if (liveBusy || !waitEl || !running() || !shown(page) || (job && (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled'))) return;
     const G = (typeof P !== 'undefined' && P.GeckoBrowser) || null;
@@ -180,13 +200,18 @@
       const f = String(r.fase || '').split(':')[0];
       const head = `Bekerja${job && job.lastAccount ? ' di ' + shortName(job.lastAccount) : ''} · ${FASE[f] || f || 'memulai'} · ${RC.fmtDur((r.detik || 0) * 1000)}`;
       const body = String(r.partial || '');
-      const sig = head + '|' + body.length;
+      const up = upInfo(r);
+      const sig = head + '|' + body.length + '|' + (up ? up.text : '');
       if (sig === liveSig) return;
       liveSig = sig;
       // Ujung balasan saja (maks 1500 karakter) supaya gelembung tetap ringan
       const tail = body.length > 1500 ? '…' + body.slice(-1500) : body;
       waitEl.textContent = head + (tail ? '\n\n' + tail : '');
       waitEl.classList.toggle('live', !!tail);
+      if (up) {
+        const fill = el('i', up.pct == null ? { class: 'indet' } : { style: `width:${up.pct}%` });
+        waitEl.append(el('div', { class: 'upbox' }, el('div', { text: up.text }), el('div', { class: 'rbar upbar' }, fill)));
+      }
       const stick = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 160;
       if (stick) msgsEl.scrollTop = msgsEl.scrollHeight;
     } catch (_) { /* abaikan */ } finally { liveBusy = false; }
