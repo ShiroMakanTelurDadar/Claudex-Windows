@@ -272,3 +272,10 @@ body:has(#modal, #auth, .rmodal, .rdrawer.open, .hdrawer.open, .rbackdrop.show, 
 .revbtn[hidden] { display: none; }
 .revbtn:active:not(:disabled) { transform: scale(.97); }
 .revta { width: 100%; box-sizing: border-box; min-height: 110px; max-height: 40vh; resize: vertical; }
+
+/* Bar status unggah di gelembung "Bekerja" */
+.upbox { margin-top: 8px; }
+.upbar { height: 6px; margin-top: 4px; overflow: hidden; background: rgba(127,127,127,.25); border-radius: 3px; }
+.upbar > i { display: block; height: 100%; background: #e8834a; }
+.upbar > i.indet { width: 35%; animation: upslide 1.2s ease-in-out infinite; }
+@keyframes upslide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
