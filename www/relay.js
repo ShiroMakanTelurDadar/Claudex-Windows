@@ -244,7 +244,7 @@
       for (const x of models) { items.push({ name: x.name.split('/').pop(), size: x.csize, zip: zips.length - 1, entry: x.name }); zipped = true; }
     }
     const total = items.reduce((s, x) => s + x.size, 0);
-    if (total <= RC.ASSET_BATCH_BYTES) return false;
+    if (!items.length || (items.length < 2 && total <= RC.ASSET_BATCH_BYTES)) return false;
     const batches = RC.assetBatches(items);
     const all = items.map((x) => x.name);
     const steps = [];
@@ -1100,7 +1100,7 @@
       const models = sized.filter((x) => RC.MODEL_FILE_RE.test(x.name));
       let batches = [];
       let rest = send;
-      if (models.reduce((s, x) => s + x.size, 0) > RC.ASSET_BATCH_BYTES) {
+      if (models.length > 1 || models.reduce((s, x) => s + x.size, 0) > RC.ASSET_BATCH_BYTES) {
         const groups = RC.assetBatches(models);
         batches = groups.map((b, k) => Object.assign(RC.assetBatchStep(b.map((x) => x.name), models.map((x) => x.name), k, groups.length), { assetPaths: b.map((x) => x.path) }));
         rest = send.filter((p) => !models.some((m) => m.path === p));
