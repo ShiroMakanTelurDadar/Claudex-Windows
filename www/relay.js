@@ -228,23 +228,24 @@
 
   // Model di In/ (file langsung atau di dalam zip) yang totalnya besar dipecah jadi beberapa tahap "Pasang model".
   // File asli disimpan di Aset/ (dipakai tombol Ekstrak di Windows), sisa isi zip tetap di In/.
+  const FULL_RE = /\.(gltf|pmx|fbx)$/i;   // GLB / VRM dikirim rangka saja, tidak perlu dibagi
   async function batchAssets(job) {
     const name = job.name;
     const zips = [], items = [];
     let zipped = false;
     for (const f of await fs.list(jp(name, 'In'))) {
-      if (RC.MODEL_FILE_RE.test(f.path)) { items.push({ name: f.path.split('/').pop(), size: f.size || 0, raw: f.path }); continue; }
+      if (FULL_RE.test(f.path)) { items.push({ name: f.path.split('/').pop(), size: f.size || 0, raw: f.path }); continue; }
       if (!/\.zip$/i.test(f.path)) continue;
       const u8 = await readBytes(jp(name, 'In/' + f.path));
       const ents = u8 && RC.zipEntries(u8).filter((x) => !/\/$/.test(x.name));
       if (!ents || !ents.length || ents.some((x) => /(^|\/)(plan\/progress\.json|package\.json)$/.test(x.name))) continue;   // checkpoint / proyek lama: utuh
-      const models = ents.filter((x) => RC.MODEL_FILE_RE.test(x.name) && (x.method === 0 || x.method === 8));
+      const models = ents.filter((x) => FULL_RE.test(x.name) && (x.method === 0 || x.method === 8));
       if (!models.length) continue;
       zips.push({ path: f.path, u8, models, rest: ents.length - models.length });
       for (const x of models) { items.push({ name: x.name.split('/').pop(), size: x.csize, zip: zips.length - 1, entry: x.name }); zipped = true; }
     }
     const total = items.reduce((s, x) => s + x.size, 0);
-    if (!items.length || (items.length < 2 && total <= RC.ASSET_BATCH_BYTES)) return false;
+    if (total <= RC.ASSET_BATCH_BYTES) return false;
     const batches = RC.assetBatches(items);
     const all = items.map((x) => x.name);
     const steps = [];
@@ -277,7 +278,7 @@
     // Zip asli dipindah ke Aset/sumber; yang bukan model dikemas ulang di In/
     if (zipped) {
       for (const z of zips) {
-        const rest = z.rest ? RC.slimZip(z.u8, (n) => !RC.MODEL_FILE_RE.test(n), true) : null;
+        const rest = z.rest ? RC.slimZip(z.u8, (n) => !FULL_RE.test(n), true) : null;
         await g().projMove({ from: jp(name, 'In/' + z.path), to: jp(name, 'Aset/sumber/' + z.path) });
         if (rest) await writeBytes(jp(name, 'In/' + z.path), rest.data);
       }
@@ -297,7 +298,67 @@
     return true;
   }
 
+  // GLB / VRM tidak pernah diunggah utuh: yang dikirim versi "rangka saja" bernama sama. Asli dicatat di job.assets (dipulihkan saat Ekstrak).
+  const RIG_RE = /\.(glb|vrm)$/i;
+  async function rigCopy(job, fileName, u8) {
+    const data = await window.AsetLite.rigOnly(u8, window.AsetLite.canvasEncode);
+    const out = jp(job.name, 'State/unggah/rig/' + fileName);
+    await writeBytes(out, data);
+    await logEv(job.name, 'rangka', { file: fileName, dariMB: sizeMB(u8.length), jadiMB: sizeMB(data.length) });
+    return out;
+  }
+  function keepOriginal(job, rel) {
+    const base = rel.split('/').pop().toLowerCase();
+    job.assets = job.assets || [];
+    if (!job.assets.some((p) => p.split('/').pop().toLowerCase() === base)) job.assets.push(rel);
+  }
+  async function rigUploads(job, paths) {
+    const out = [];
+    for (const path of paths) {
+      const rel = path.slice(job.name.length + 1);
+      try {
+        if (RIG_RE.test(path)) {
+          const u8 = await readBytes(path);
+          const rig = await rigCopy(job, path.split('/').pop(), u8);
+          keepOriginal(job, rel);
+          out.push(rig);
+          continue;
+        }
+        if (/^In\/.*\.zip$/i.test(rel)) {
+          const u8 = await readBytes(path);
+          const ents = u8 && RC.zipEntries(u8).filter((x) => !/\/$/.test(x.name));
+          const models = (ents || []).filter((x) => RIG_RE.test(x.name) && (x.method === 0 || x.method === 8));
+          if (models.length && !ents.some((x) => /(^|\/)(plan\/progress\.json|package\.json)$/.test(x.name))) {
+            const rigs = [];
+            for (const x of models) {
+              const n = x.name.split('/').pop();
+              const full = await RC.zipRead(u8, x);
+              await writeBytes(jp(job.name, 'Aset/asli/' + n), full);
+              rigs.push(await rigCopy(job, n, full));
+              keepOriginal(job, 'Aset/asli/' + n);
+            }
+            if (ents.length > models.length) {
+              const rest = RC.slimZip(u8, (n) => !RIG_RE.test(n), true);
+              const to = jp(job.name, 'State/unggah/' + path.split('/').pop());
+              await writeBytes(to, rest ? rest.data : u8);
+              out.push(to);
+            }
+            out.push(...rigs);
+            continue;
+          }
+        }
+      } catch (e) {
+        await logEv(job.name, 'rangka-gagal', { file: path.split('/').pop(), msg: String((e && e.message) || e).slice(0, 120) });
+      }
+      out.push(path);
+    }
+    return out;
+  }
+
   async function attachmentsFor(job, cur) {
+    return rigUploads(job, await rawAttachmentsFor(job, cur));
+  }
+  async function rawAttachmentsFor(job, cur) {
     // Permintaan rencana: zip dari pemilik proyek ikut dilampirkan supaya rencana dibuat berdasarkan isinya
     if (cur.kind === 'plan') return (await inZips(job.name, job.type)).map((f) => jp(job.name, 'In/' + f.path));
     if (cur.kind !== 'step') return [];
@@ -1097,10 +1158,10 @@
         const hit = (await fs.list(jp(name, p.slice(0, i)))).find((f) => f.path === p.slice(i + 1));
         sized.push({ name: p.slice(i + 1), size: (hit && hit.size) || 0, path: p });
       }
-      const models = sized.filter((x) => RC.MODEL_FILE_RE.test(x.name));
+      const models = sized.filter((x) => FULL_RE.test(x.name));
       let batches = [];
       let rest = send;
-      if (models.length > 1 || models.reduce((s, x) => s + x.size, 0) > RC.ASSET_BATCH_BYTES) {
+      if (models.reduce((s, x) => s + x.size, 0) > RC.ASSET_BATCH_BYTES) {
         const groups = RC.assetBatches(models);
         batches = groups.map((b, k) => Object.assign(RC.assetBatchStep(b.map((x) => x.name), models.map((x) => x.name), k, groups.length), { assetPaths: b.map((x) => x.path) }));
         rest = send.filter((p) => !models.some((m) => m.path === p));
@@ -1144,6 +1205,8 @@
     const n = job.plan.steps.filter((x) => x.assets).length + 1;
     const step = RC.assetStep(idx, files, o.missing, o.note, n, o.roles);
     step.assetPaths = await stashAssets(job, files, step.id);
+    // Model menyusul setelah proyek jadi: kode harus disesuaikan ke rangka model itu, bukan sekadar disalin
+    if (files.some((x) => /\.(glb|vrm)$/i.test(x))) step.instructions += '\nADA MODEL BARU. Ini mengalahkan "jangan mengubah hal lain": pasang ke public/model/ sesuai slotnya, jalankan `python3 scripts/scan_model.py <proyek>`, `facing.py`, `theme.py` (folder skill shirovideo), baca plan/scan/*.md, lalu sesuaikan pose, kamera, dan ekspresi yang tidak cocok dengan rangka model itu. Baris CHECK / PERINGATAN: perbaiki dengan --set atau katakan terus terang, jangan menebak. File .glb / .vrm terlampir bisa versi rangka saja (tanpa geometri): itu normal. Tulis aset_peta.json.';
     if (step.assetPaths.some((p) => p.indexOf('/kirim/') >= 0)) step.instructions += '\nModel besar dilampirkan sebagai versi ringan (tekstur dikecilkan) atau *.info.txt (hanya daftar nama). Aplikasi menimpanya dengan file asli saat ekstrak; jangan masukkan ke zip.';
     step.instructions += '\nZip hasil harus di bawah 25 MB: kalau aset terlalu besar untuk dimasukkan, jangan dimasukkan ke zip; cukup dipakai untuk sinkronisasi dan dicatat di KEBUTUHAN_ASET.';
     job.plan.steps.push(step);
