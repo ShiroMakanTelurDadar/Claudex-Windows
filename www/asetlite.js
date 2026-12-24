@@ -116,7 +116,39 @@
     return new Uint8Array(await blob.arrayBuffer());
   }
 
-  const api = { parseGlb, buildGlb, names, lighten, summary, canvasEncode };
+  // Versi "rangka saja" untuk diunggah: JSON utuh (tulang, morph, hierarki, batas mesh) + tekstur kecil untuk warna (theme.py).
+  // Data geometri dan animasi dibuang. File asli tetap di komputer dan menimpa versi ini saat Ekstrak.
+  async function rigOnly(u8, encode) {
+    const src = parseGlb(u8);
+    const json = JSON.parse(JSON.stringify(src.json));
+    const views = json.bufferViews || [];
+    const keep = new Map();
+    for (const img of json.images || []) {
+      if (/^data:/.test(img.uri || '')) img.uri = '';
+      const i = img.bufferView;
+      if (i == null || keep.has(i) || !views[i] || (views[i].buffer || 0) !== 0) continue;
+      const old = src.bin.subarray(views[i].byteOffset || 0, (views[i].byteOffset || 0) + views[i].byteLength);
+      let next = null;
+      try { if (/^image\/(png|jpeg)$/.test(img.mimeType || '')) next = await encode(old, img.mimeType, 128); } catch (_) { next = null; }
+      keep.set(i, next && next.length < old.length ? next : old);
+    }
+    let at = 0;
+    const parts = [];
+    views.forEach((v, i) => {
+      const d = keep.get(i);
+      v.buffer = 0; v.byteOffset = at; v.byteLength = d ? d.length : 0;
+      delete v.extensions;
+      if (d) { parts.push([at, d]); at = pad4(at + d.length); }
+    });
+    const bin = new Uint8Array(at);
+    for (const [o, d] of parts) bin.set(d, o);
+    if (json.buffers) json.buffers = at ? [{ byteLength: at }] : [];
+    json.asset = json.asset || { version: '2.0' };
+    json.asset.extras = Object.assign({}, json.asset.extras, { claudexRig: true });
+    return buildGlb(json, bin);
+  }
+
+  const api = { parseGlb, buildGlb, names, lighten, rigOnly, summary, canvasEncode };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AsetLite = api;
 })(typeof window !== 'undefined' ? window : globalThis);
