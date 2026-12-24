@@ -155,7 +155,7 @@
     return {
       title: 'Pasang dan periksa aset',
       instructions: `Chat ini melampirkan zip tahap sebelumnya dan aset pemilik proyek:\n${list.slice(0, 700)}${miss}\n` +
-        'Model GLB / VRM yang besar adalah versi ringan (hanya tekstur dikecilkan); aplikasi menimpanya dengan file asli saat ekstrak. File *.info.txt = model yang tidak diunggah, isinya daftar nama tulang / morph / animasi. ' +
+        'File .glb / .vrm yang terlampir adalah versi RANGKA SAJA (tulang, morph, hierarki, tekstur kecil; tanpa geometri): pasang dan pindai seperti biasa, jangan dirender; aplikasi menimpanya dengan file asli saat ekstrak. File *.info.txt = model yang tidak diunggah, isinya daftar nama tulang / morph / animasi. ' +
         'Tahap ini HANYA memasang: taruh tiap file di public/ (model ke public/model/ sesuai peran: narrator1.glb, sidechar1.glb, objek1.glb, dst.), salin narration.mp3 dan narration.srt, sesuaikan timing dan subtitle dengan durasi mp3 dan isi srt. ' +
         'JANGAN memetakan tulang, mengubah rigMap.ts, atau memeriksa isi model di sini: tahap berikutnya, Scan model (scan_model.py), memindai SETIAP model secara umum dan menulis public/model/rig.json. Jangan membaca file biner utuh, jangan mencoba ulang berkali-kali. Satu chat pendek. ' +
         'WAJIB tulis aset_peta.json di akar proyek: {"nama file asli": "public/..."} untuk SETIAP aset (untuk *.info.txt pakai nama tanpa .info.txt). Model besar jangan dimasukkan ke zip.' +
