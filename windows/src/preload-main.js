@@ -36,7 +36,7 @@ const Plugins = {
   LocalNotifications: makePlugin('LocalNotifications', ['checkPermissions', 'requestPermissions', 'getPending', 'cancel', 'schedule']),
   GeckoBrowser: makePlugin('GeckoBrowser', [
     'keepAlive', 'open', 'check', 'cancelCheck', 'deviceState', 'bait', 'workLive', 'takePending', 'setUploads',
-    'saveFile', 'projWrite', 'projRead', 'projList', 'projDelete', 'projMove', 'projExport', 'openExported', 'openDownloads',
+    'saveFile', 'projWrite', 'projRead', 'projList', 'projDelete', 'projMove', 'projExport', 'projExtract', 'openFolder', 'openExported', 'openDownloads',
     'bgConfigure', 'bgTake', 'bgStatus', 'bgOpen', 'bgTest', 'relayAlarm',
     'answerStart', 'answerStop', 'answerAlpha', 'answerState',
   ]),
