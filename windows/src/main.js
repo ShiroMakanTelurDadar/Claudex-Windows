@@ -5,7 +5,7 @@
 //  - Satu partisi sesi Chromium per akun (persist:acc-<id>)  = login terpisah per akun (setara contextId GeckoView).
 //  - content.js (ekstensi limitwatch) disuntikkan ke halaman claude.ai; pesan browser.runtime.sendMessage -> IPC 'lw:msg'.
 //  - Cek / pancingan / estafet berjalan di jendela tersembunyi (opacity 0), logikanya porting dari GeckoActivity.runCheck / runBait.
-const { app, BrowserWindow, ipcMain, Notification, clipboard, shell, Tray, Menu, nativeImage, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, Notification, clipboard, shell, Tray, Menu, nativeImage, powerSaveBlocker, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -587,6 +587,26 @@ function uniquePath(dir, name) {
   return path.join(dir, `${base}-${Date.now()}${ext}`);
 }
 
+// Folder tool narasi (berisi narasi.py) di Download / Desktop / Dokumen. Yang punya narration.mp3 terbaru menang.
+function findNarasiDir(roots) {
+  let best = null, bestAt = -1, left = 4000;   // batasi jumlah folder yang dibuka supaya tidak lama
+  const scan = (dir, depth) => {
+    if (left-- <= 0) return;
+    let kids;
+    try { kids = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    if (kids.some((k) => k.isFile() && k.name.toLowerCase() === 'narasi.py')) {
+      let at = 0;
+      try { at = fs.statSync(path.join(dir, 'narration.mp3')).mtimeMs; } catch (_) { /* belum digabung */ }
+      if (at > bestAt) { best = dir; bestAt = at; }
+      return;
+    }
+    if (depth <= 0) return;
+    for (const k of kids) if (k.isDirectory() && !k.name.startsWith('.') && k.name !== 'node_modules') scan(path.join(dir, k.name), depth - 1);
+  };
+  for (const r of roots) scan(r, 4);
+  return best;
+}
+
 // ====================================================================================================================
 // Plugin: metode yang dipanggil www/*.js lewat shim Capacitor
 // ====================================================================================================================
@@ -738,6 +758,22 @@ const plugins = {
       const f = fileURLToPath(uri);
       if (mode === 'send') shell.showItemInFolder(f);   // Windows: tampilkan di Explorer (tidak ada dialog bagikan bawaan)
       else { const err = await shell.openPath(f); if (err) throw new Error('Tidak ada aplikasi untuk membuka file ini: ' + err); }
+    },
+    // Pilih narration.mp3 / .srt: dialog langsung terbuka di folder tool narasi
+    pickNarasi: async () => {
+      const roots = [downloadsDir()];
+      for (const k of ['desktop', 'documents']) { try { roots.push(app.getPath(k)); } catch (_) { /* tidak ada */ } }
+      const r = await dialog.showOpenDialog(mainWin, {
+        title: 'Pilih narration.mp3 dan narration.srt',
+        defaultPath: findNarasiDir(roots) || downloadsDir(),
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Suara dan subtitle', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'srt', 'vtt'] }],
+      });
+      if (r.canceled) return { files: [] };
+      return { files: r.filePaths.map((f) => {
+        if (fs.statSync(f).size > 500 * 1024 * 1024) throw new Error(path.basename(f) + ' terlalu besar');
+        return { name: path.basename(f), b64: fs.readFileSync(f).toString('base64') };
+      }) };
     },
     openDownloads: async () => {
       const d = path.join(downloadsDir(), 'Claudex');
