@@ -23,8 +23,6 @@
   const LINKS = [
     ['Fish audio', 'mp3', 'https://fish.audio', 'fish.audio'],
     ['Minimax', 'mp3', 'https://www.minimax.io/audio', 'minimax.io/audio'],
-    ['Turboscribe', 'srt', 'https://turboscribe.ai', 'turboscribe.ai'],
-    ['Kapwing', 'srt', 'https://www.kapwing.com/subtitles', 'kapwing.com/subtitles'],
   ];
 
   let cache = { key: '', node: null, api: null };
@@ -69,7 +67,6 @@
     let info = null;          // hasil readAssetInfo, null = sedang dibaca
     let loadErr = '';
     let attached = [];        // [{path, size, light}] isi <proyek>/Aset/ (tingkat atas saja); light = yang dikirim menggantikan file asli
-    let fish = [];            // file versi situs Fish Audio di <proyek>/Out/extra/
     let busy = false;
 
     const root = el('div', { class: 'avf' });
@@ -147,13 +144,27 @@
       } catch (e) { toast('Gagal menyimpan narasi: ' + ((e && e.message) || e), 6000); }
     }
 
-    async function saveFish(file) {
+    // Tool narasi: sekali unduh, dipakai untuk semua proyek (karena itu namanya tanpa nama proyek)
+    async function downloadTool() {
       try {
         const x = GB();
-        if (!x || !x.projExport) throw new Error('fitur simpan tidak tersedia');
-        const res = await x.projExport({ path: `${name}/Out/extra/${file}`, name: `${name}__${file}`, folder: name });
+        if (!x || !x.projExport || !window.NARASI_TOOL_ZIP) throw new Error('fitur simpan tidak tersedia');
+        await R().fs.writeB64(`${name}/State/narasi_tool.zip`, window.NARASI_TOOL_ZIP, false);
+        const res = await x.projExport({ path: `${name}/State/narasi_tool.zip`, name: 'narasi_tool.zip', folder: '' });
         toast('Tersimpan di ' + ((res && res.where) || 'folder Download'), 6000);
-      } catch (e) { toast('Gagal menyimpan: ' + ((e && e.message) || e), 6000); }
+        if (res && res.uri && x.openExported) { try { await x.openExported({ uri: res.uri, mode: 'send' }); } catch (_) {} }
+      } catch (e) { toast('Gagal menyimpan tool narasi: ' + ((e && e.message) || e), 6000); }
+    }
+
+    // Windows: dialog pilih file langsung terbuka di folder tool narasi. Selain itu pakai pemilih file biasa.
+    const canPickNarasi = () => !!(window.Capacitor && window.Capacitor.getPlatform() === 'electron' && GB() && GB().pickNarasi);
+
+    async function pickNarasi() {
+      try {
+        const r = await GB().pickNarasi({});
+        const fl = ((r && r.files) || []).map((f) => new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name));
+        if (fl.length) await addFiles(fl);
+      } catch (e) { toast('Gagal membuka file: ' + ((e && e.message) || e), 6000); }
     }
 
     const has = (file) => attached.some((a) => a.path.toLowerCase() === file.toLowerCase());
@@ -181,14 +192,17 @@
           el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': `Hapus ${a.path}`, onclick: () => removeFile(a.path) }))))
         : null;
       // Tombol + di samping judul bagian (kecil, tidak memakan baris sendiri)
-      const pick = () => { pickKey = sec.key; fileIn.accept = sec.accept; fileIn.click(); };
+      const pick = () => {
+        if (sec.key === 'audio' && canPickNarasi()) { pickNarasi(); return; }
+        pickKey = sec.key; fileIn.accept = sec.accept; fileIn.click();
+      };
       const head = el('div', { class: 'avhead' },
         el('div', { class: 'avh2', text: sec.title }),
         el('button', { type: 'button', class: 'avplus', text: '+', title: 'Tambahkan file', 'aria-label': `Tambahkan file ${sec.title}`, onclick: pick }));
       const kids = [head, el('div', { class: 'avbox' }, el('div', { class: 'avl', text: sec.need }), need, chips)];
       if (sec.key === 'audio') {
         if (info && info.narrName) kids[1].append(el('div', { class: 'avnarr' }, el('span', { class: 'avnn', text: `File ${info.narrName}` }), el('button', { type: 'button', class: 'avdl', text: 'Unduh', onclick: downloadNarr })));
-        for (const f of fish) kids[1].append(el('div', { class: 'avnarr' }, el('span', { class: 'avnn', text: f }), el('button', { type: 'button', class: 'avdl', text: 'Unduh', onclick: () => saveFish(f) })));
+        kids[1].append(el('div', { class: 'avnarr' }, el('span', { class: 'avnn', text: 'File narasi_tool.zip' }), el('button', { type: 'button', class: 'avdl', text: 'Unduh', onclick: downloadTool })));
         kids[1].append(el('div', { class: 'avl', text: 'link web' }),
           el('div', { class: 'avlinks' }, ...LINKS.map(([t, f, url, shown]) => el('div', { class: 'avlk' },
             el('span', { text: `${t} [${f}] : ` }),
@@ -250,7 +264,6 @@
       try {
         info = await RC.readAssetInfo(await readZipBytes(`${name}/Out/${ctx.zip}`));
       } catch (e) { loadErr = 'Zip hasil akhir tidak bisa dibaca: ' + ((e && e.message) || e); info = { groups: { model: [], anim: [], audio: [], other: [] }, needs: '', readme: '', narr: '', narrName: '', needsName: 'x', readmeName: 'x' }; }
-      try { fish = (await R().fs.list(`${name}/Out/extra`)).map((f) => f.path).filter((p) => /^fishaudio_[^/]+\.(txt|zip)$/i.test(p)).sort(); } catch (_) { fish = []; }
       paint();
     })();
     return { root, submit, count: () => attached.length };
