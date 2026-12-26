@@ -69,6 +69,7 @@
     let info = null;          // hasil readAssetInfo, null = sedang dibaca
     let loadErr = '';
     let attached = [];        // [{path, size, light}] isi <proyek>/Aset/ (tingkat atas saja); light = yang dikirim menggantikan file asli
+    let fish = [];            // file versi situs Fish Audio di <proyek>/Out/extra/
     let busy = false;
 
     const root = el('div', { class: 'avf' });
@@ -146,6 +147,15 @@
       } catch (e) { toast('Gagal menyimpan narasi: ' + ((e && e.message) || e), 6000); }
     }
 
+    async function saveFish(file) {
+      try {
+        const x = GB();
+        if (!x || !x.projExport) throw new Error('fitur simpan tidak tersedia');
+        const res = await x.projExport({ path: `${name}/Out/extra/${file}`, name: `${name}__${file}`, folder: name });
+        toast('Tersimpan di ' + ((res && res.where) || 'folder Download'), 6000);
+      } catch (e) { toast('Gagal menyimpan: ' + ((e && e.message) || e), 6000); }
+    }
+
     const has = (file) => attached.some((a) => a.path.toLowerCase() === file.toLowerCase());
 
     // Model 3D: peran sebagai judul, lalu bentuk yang harus disiapkan, lalu nama file
@@ -178,6 +188,7 @@
       const kids = [head, el('div', { class: 'avbox' }, el('div', { class: 'avl', text: sec.need }), need, chips)];
       if (sec.key === 'audio') {
         if (info && info.narrName) kids[1].append(el('div', { class: 'avnarr' }, el('span', { class: 'avnn', text: `File ${info.narrName}` }), el('button', { type: 'button', class: 'avdl', text: 'Unduh', onclick: downloadNarr })));
+        for (const f of fish) kids[1].append(el('div', { class: 'avnarr' }, el('span', { class: 'avnn', text: f }), el('button', { type: 'button', class: 'avdl', text: 'Unduh', onclick: () => saveFish(f) })));
         kids[1].append(el('div', { class: 'avl', text: 'link web' }),
           el('div', { class: 'avlinks' }, ...LINKS.map(([t, f, url, shown]) => el('div', { class: 'avlk' },
             el('span', { text: `${t} [${f}] : ` }),
@@ -239,6 +250,7 @@
       try {
         info = await RC.readAssetInfo(await readZipBytes(`${name}/Out/${ctx.zip}`));
       } catch (e) { loadErr = 'Zip hasil akhir tidak bisa dibaca: ' + ((e && e.message) || e); info = { groups: { model: [], anim: [], audio: [], other: [] }, needs: '', readme: '', narr: '', narrName: '', needsName: 'x', readmeName: 'x' }; }
+      try { fish = (await R().fs.list(`${name}/Out/extra`)).map((f) => f.path).filter((p) => /^fishaudio_[^/]+\.(txt|zip)$/i.test(p)).sort(); } catch (_) { fish = []; }
       paint();
     })();
     return { root, submit, count: () => attached.length };
