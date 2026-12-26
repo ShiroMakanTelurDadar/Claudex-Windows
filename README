@@ -37,6 +37,14 @@ Skill shirovideo v2.16 tidak lagi bergantung pada satu model. Tahap baru **Scan 
 Proyek lama mendapat tahap ini otomatis bila tahap sinkron belum selesai. Uji: `node test/test_shiro_stages.js`.
 Pasang skill versi sama (2.16) di semua akun.
 
+## Skill shirovideo v2.21
+
+- Tahap baru **Gerak dan lelucon (director)** sebelum cek final: skill menulis `public/director.json`, lalu `check_motion.py` harus OK. Proyek lama yang belum sampai cek final mendapat tahap ini otomatis.
+- Tahap naskah dan kode membaca `references/anti-kaku.md`; narasi boleh 2+ pembicara (`@id:`).
+- Form aset menampilkan tombol unduh file `fishaudio_*` (bagian maks 500 karakter).
+- Lampiran `.vrm` diterima.
+Pasang skill versi sama (2.21) di semua akun.
+
 ## Render video (proyek Claudex vid)
 
 Proyek vid yang selesai menampilkan tombol **📂 Ekstrak** di panel Output. Tombol ini mengekstrak zip hasil akhir ke `Downloads\Claudex\<proyek>\<nama zip>` (folder baru tiap kali, tidak menimpa) lalu menawarkan **Buka folder**.
