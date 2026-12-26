@@ -610,6 +610,20 @@
       }
       job.shiroV4 = true;
     }
+    // Skill v2.20: proyek lama mendapat tahap director sebelum tahap cek (sekali saja)
+    if (job.type === 'shiro' && job.plan && !job.shiroV5) {
+      const p5 = RC.shiroAddDirector(job.plan, job.steps || {});
+      if (p5) {
+        const old = job.steps || {};
+        job.steps = {};
+        for (const s of p5.steps) job.steps[s.id] = old[s.id] && old[s.id].status === 'done' ? old[s.id] : { status: 'pending', got: [] };
+        job.plan = p5; job.split = null; job.tries = {}; job.stageFails = {};
+        await fs.write(jp(name, 'State/plan.json'), JSON.stringify(p5, null, 1));
+        await writeProgress(job);
+        await logEv(name, 'plan-director', { steps: p5.steps.length });
+      }
+      job.shiroV5 = true;
+    }
     // Model besar di In/ dibagi per tahap, sekali saja, selama belum ada tahap kode yang selesai
     if (job.type === 'shiro' && job.plan && !job.assetBatched && !job.plan.steps.some((s) => !s.gate && ((job.steps || {})[s.id] || {}).status === 'done') && !job.ckpt) {
       try { await batchAssets(job); job.assetBatched = true; await saveJob(job); }
