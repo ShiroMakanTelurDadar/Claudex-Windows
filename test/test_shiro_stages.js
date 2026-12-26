@@ -54,4 +54,15 @@ assert.strictEqual(RC.shiroAddScan(withScan, {}), null);
 assert.strictEqual(RC.shiroAddScan(legacy, { [legacy.steps[1].id]: { status: 'done' } }), null);
 const lastPr = RC.buildStepPrompt({ plan: n, step: n.steps[n.steps.length - 1], index: n.steps.length - 1, inFiles: [], type: 'shiro', saver: true, hint: '', prevZip: 'stage_07.zip', progress: '', brief: 'b' });
 assert(lastPr.includes('build_project.py zip'));
+// Skill v2.20: tahap director tepat sebelum cek; proyek lama mendapatnya sekali, tidak bila cek sudah selesai
+const di = p.steps.findIndex((s) => (s.skillIds || []).includes('kode-director'));
+assert.strictEqual(di, p.steps.length - 2);
+assert(p.steps[di].instructions.includes('check_motion.py'));
+const noDir = { summary: 's', steps: RC.renumber(p.steps.filter((s, i) => i !== di)) };
+const withDir = RC.shiroAddDirector(noDir, {});
+assert(withDir && withDir.steps.length === p.steps.length);
+assert.deepStrictEqual(withDir.steps[di].skillIds, ['kode-director']);
+withDir.steps.forEach((s, i) => assert.strictEqual(s.zip, RC.stageName(i)));
+assert.strictEqual(RC.shiroAddDirector(withDir, {}), null);
+assert.strictEqual(RC.shiroAddDirector(noDir, { [noDir.steps[noDir.steps.length - 1].id]: { status: 'done' } }), null);
 console.log('test_shiro_stages OK');
