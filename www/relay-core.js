@@ -143,6 +143,7 @@
       gate: true,
       title: 'Naskah, narasi, kebutuhan aset',
       instructions: 'HANYA siapkan bahan teks sesuai brief: buka ruang kerja (build_project.py init), lalu tulis plan/brief.md, plan/narasi_fishaudio.txt, plan/scenes.json, plan/naskah_<slug>.txt (validasi dengan skrip skill), dan plan/karakter.json (karakter selain narator dan hypercar yang tampil menurut naskah, termasuk binatang). ' +
+        'BACA references/anti-kaku.md sebelum menulis narasi. Jumlah pembicara ikut brief; 2+ pembicara: tiap giliran di narasi diawali `@id:`. Buat juga versi situs Fish Audio (split_fish.py) dan tampilkan kedua file fishaudio_* (present_files). ' +
         'Buat KEBUTUHAN_ASET_<slug>.txt (make_asset_list.py, pakai --extra untuk model / animasi baru) DI DALAM folder proyek supaya ikut zip. ' +
         'JANGAN menulis kode topik, pose, kamera, atau scene 3D. Aplikasi akan berhenti setelah tahap ini supaya pemilik proyek membuat suara narasi dan menambahkan aset.',
     }].concat(steps));
@@ -561,6 +562,15 @@
     'Salin ringkasan hasil scan (konvensi nama, keyakinan, mode wajah, telinga/ekor/rambut ada atau tidak, peringatan) ke plan/aset.md. Tanpa model berrangka: `checkpoint.py done <proyek> scan --skip`.',
     'Setelah `scan` [x] langsung buat zip tahap sesuai ATURAN TAHAP (sertakan public/model/rig.json dan plan/scan/), lalu BERHENTI.',
   ].join(' ');
+  // Skill v2.20: tahap kode-director (public/director.json: lelucon visual + gerak), dicek check_motion.py
+  const SHIRO_DIRECTOR_TITLE = 'Gerak dan lelucon (director)';
+  const SHIRO_DIRECTOR_TEXT = [
+    'Kerjakan HANYA tahap skill ini menurut tabel checkpoint.py: `kode-director`.',
+    'Baca references/anti-kaku.md, lalu tulis public/director.json sesuai format di situ (jalur A: salin references/examples/director_horse-vs-hypercar.json).',
+    'check_motion.py butuh public/captions.json dan public/timing.json. Kalau narration.srt ASLI pemilik ada di public/, jalankan `node scripts/timing.mjs --force` dan JANGAN memakai `sync --preview` (menimpa srt asli). Kalau belum ada, jalankan `build_project.py sync --project <proyek> --preview`.',
+    'Perbaiki director.json sampai `python3 scripts/check_motion.py <proyek>` OK, lalu `checkpoint.py done <proyek> kode-director`. Bila id itu tidak ada di tabel (checkpoint lama), tetap kerjakan tanpa `done`.',
+    'Setelah selesai langsung buat zip tahap sesuai ATURAN TAHAP, lalu BERHENTI.',
+  ].join(' ');
   const SHIRO_GROUPS = [
     { title: SHIRO_SCAN_TITLE, ids: ['scan'], scan: true },
     { title: 'Sinkron, pose, kamera', ids: ['sync', 'kode-poses', 'kode-cameras'], pre: true },
@@ -569,6 +579,7 @@
     { title: 'Papan (boards)', ids: ['kode-boards'] },
     { title: 'Ilustrasi', ids: ['kode-illus'] },
     { title: 'Overlay, timing, subjek', ids: ['kode-overlays', 'kode-timing', 'kode-subjek'] },
+    { title: SHIRO_DIRECTOR_TITLE, ids: ['kode-director'], director: true },
     { title: 'Cek dan zip final', ids: ['cek', 'aset', 'zip'], last: true },
   ];
   const shiroBuildStep = () => ({
@@ -579,14 +590,17 @@
     return SHIRO_GROUPS.map((g) => {
       const ids = g.ids.map((x) => '`' + x + '`').join(', ');
       if (g.scan) return { title: g.title, skillIds: g.ids.slice(), instructions: SHIRO_SCAN_TEXT };
+      if (g.director) return { title: g.title, skillIds: g.ids.slice(), instructions: SHIRO_DIRECTOR_TEXT };
       return {
         title: g.title,
         skillIds: g.ids.slice(),
         instructions: [
           `Kerjakan HANYA tahap skill ini menurut tabel checkpoint.py, berurutan, satu per satu: ${ids}.`,
           'Id yang sudah [x] dilewati. Id yang tidak ada di tabel (mis. jalur A) diabaikan. Jangan mengerjakan tahap skill lain: chat lain mengerjakan tahap berikutnya.',
+          g.pre ? 'Tahap `sync`: kalau narration.srt asli sudah ada di public/, jangan pakai `--preview` (menimpa srt asli).' : '',
+          g.ids.some((x) => /^kode-/.test(x)) ? 'Sebelum menulis kode, baca references/anti-kaku.md (bust bergantian, dunia piksel bergerak, TalkShot / PixelWorld).' : '',
           g.pre ? 'Lebih dulu, tahap `prompt` dan `naskah` yang masih [ ] ditandai `checkpoint.py done <proyek> <id> --skip` (tanpa menulis apa pun).' : '',
-          g.last ? 'Ini tahap terakhir: jalankan `check_cues.py`, pastikan KEBUTUHAN_ASET ada, lalu kemas zip final sesuai ATURAN TAHAP.' : 'Setelah semua id di atas [x] (atau tidak ada pekerjaan), langsung buat zip tahap sesuai ATURAN TAHAP, lalu BERHENTI.',
+          g.last ? 'Ini tahap terakhir: jalankan `check_cues.py` dan `check_motion.py` (keduanya harus OK), pastikan KEBUTUHAN_ASET ada, lalu kemas zip final sesuai ATURAN TAHAP.' : 'Setelah semua id di atas [x] (atau tidak ada pekerjaan), langsung buat zip tahap sesuai ATURAN TAHAP, lalu BERHENTI.',
           'Baca hanya bagian SKILL.md yang dipakai. Ubah file template dengan str_replace pada bagian topik saja, jangan tulis ulang penuh. Jangan membaca references/examples/naskah_* atau prompt_* utuh.',
         ].filter(Boolean).join(' '),
       };
@@ -617,6 +631,15 @@
     if (i < 0 || ((state || {})[plan.steps[i].id] || {}).status === 'done') return null;
     const g = SHIRO_GROUPS[0];
     const step = { title: g.title, skillIds: g.ids.slice(), instructions: SHIRO_SCAN_TEXT };
+    return Object.assign({}, plan, { steps: renumber(plan.steps.slice(0, i).concat([step], plan.steps.slice(i))) });
+  }
+  // Proyek lama tanpa tahap director: sisipkan tepat sebelum tahap cek, hanya bila cek belum selesai. null = tidak ada yang diubah.
+  function shiroAddDirector(plan, state) {
+    if (!plan || !Array.isArray(plan.steps)) return null;
+    if (plan.steps.some((s) => s && (s.skillIds || []).includes('kode-director'))) return null;
+    const i = plan.steps.findIndex((s) => s && (s.skillIds || []).includes('cek'));
+    if (i < 0 || ((state || {})[plan.steps[i].id] || {}).status === 'done') return null;
+    const step = { title: SHIRO_DIRECTOR_TITLE, skillIds: ['kode-director'], instructions: SHIRO_DIRECTOR_TEXT };
     return Object.assign({}, plan, { steps: renumber(plan.steps.slice(0, i).concat([step], plan.steps.slice(i))) });
   }
   // Proyek lama (rencana banyak tahap / hasil pecahan): tahap yang sudah selesai dipertahankan, sisanya diringkas.
@@ -682,7 +705,7 @@
         'Membuat video penjelasan singkat dengan resolusi 9:16 menggunakan model 3D, Subtitle, dan SFX. Diperlukan perangkat komputer untuk merender video.',
       ].join('\n'),
       hint: 'Tulis deskripsi video di kolom chat (topik "A vs B", sudut pandang, permintaan khusus). Lampirkan zip aset, mp3, srt, atau checkpoint lewat Input file.',
-      attach: /\.(zip|docx?|mp3|srt|glb|png|jpe?g|webp)$/i, attachMax: 10,
+      attach: /\.(zip|docx?|mp3|srt|glb|vrm|png|jpe?g|webp)$/i, attachMax: 10,
     },
   };
   const typeInfo = (t) => TYPES[t] || null;
@@ -704,6 +727,7 @@
     '- Semua pekerjaan memakai skill shirovideo (cari foldernya: `ls -d /mnt/skills/*/shirovideo`). Baca SKILL.md-nya dulu dan ikuti Aturan keras-nya.',
     '- Model: narator (narrator1) WAJIB di tiap proyek. Hypercar: wajib HANYA bila brief/naskah menyebut hypercar (plan/karakter.json "hypercar": true), selain itu tetap didaftarkan tapi OPSIONAL (tidak pernah hilang begitu saja dari KEBUTUHAN_ASET). Label tiap model SELALU peran dulu baru nama ("Narator Anby", bukan "Anby (narator)"); tanpa nama cukup tulis perannya. Ikuti skema plan/karakter.json dan "bentuk" / "narator_bentuk" persis seperti ditulis di SKILL.md skill shirovideo (versi skema bisa berubah; SKILL.md yang berlaku, bukan aturan ini).',
     '- Nama model di daftar aset: ambil dari brief atau nama file lampiran. Dilarang mengarang nama orang (mis. Vera, Bimo). Narator tanpa nama = "Narator". Karakter pendukung tanpa nama = sebut perannya di naskah (mis. "Kasir burger"). Benda atau binatang = nama bendanya.',
+    '- Gaya, gerak, dan jumlah pembicara mengikuti references/anti-kaku.md (mengalahkan design-spec.md); wajib dibaca sebelum menulis narasi atau kode, walau aturan hemat baca berlaku.',
     '- Sandbox tidak punya jaringan: jangan mengunduh aset, jangan `npm install`, jangan merender video, jangan menjalankan `tsc`. Video dirender pemilik proyek di laptopnya.',
     '- Mesin skill (mocap, rig, wajah, lip-sync, toon, PixelStage, subtitle, audio) tidak boleh diubah. Narasi video selalu bahasa Inggris.',
   ].join('\n');
@@ -749,7 +773,7 @@
       '- Tahap pertama membaca lampiran dan permintaan, lalu mengerjakan bagian awal. Tahap terakhir memastikan semua hasil akhir lengkap di folder kerja dan menulis CATATAN.md berisi ringkasan perubahan.',
       '- Jangan memakai skill. Jangan merencanakan nama zip, aplikasi yang menentukan.',
     ] : o.type === 'shiro' ? [
-      `- Maksimal ${max} tahap. Susun dari tahap skill (checkpoint.py): jalur B = proyek, brief, scenes, narasi, validasi, naskah, prompt, sync, kode-poses, kode-cameras, kode-scenes3d, kode-props, kode-boards, kode-illus, kode-overlays, kode-timing, kode-subjek, cek, aset, zip. Jalur A (horse-vs-hypercar atau perbarui video itu) jauh lebih pendek: baca tabel tahap Jalur A di skill.`,
+      `- Maksimal ${max} tahap. Susun dari tahap skill (checkpoint.py): jalur B = proyek, brief, scenes, narasi, validasi, naskah, prompt, scan, sync, kode-poses, kode-cameras, kode-scenes3d, kode-props, kode-boards, kode-illus, kode-overlays, kode-timing, kode-director, kode-subjek, cek, aset, zip. Jalur A (horse-vs-hypercar atau perbarui video itu) jauh lebih pendek: baca tabel tahap Jalur A di skill.`,
       '- Kelompokkan tahap skill yang berdekatan supaya muat dalam batas, tetapi tiap tahap tetap kecil (cukup satu chat pendek). Di "instructions" tulis persis id tahap skill yang dicakup, mis. "id skill: scenes, narasi, validasi".',
       '- Tahap pertama membuka ruang kerja (build_project.py init) dan menyimpan brief + asumsi di plan/brief.md. Tahap terakhir mencakup cek, aset, dan zip.',
       '- Jangan merencanakan render, tsc, atau unduhan aset. Jangan merencanakan nama zip, aplikasi yang menentukan.',
@@ -848,7 +872,7 @@
         'ATURAN TAHAP (wajib, jenis Shiro, REVISI):',
         '- Ini REVISI video yang sudah jadi, bukan video baru. Ruang kerja: /home/claude/work/<slug>, slug = nama proyek dalam huruf kecil. Skill ada di folder skill shirovideo (<skill>).',
         `- Lampiran chat ini: \`${prevZip}\` = zip hasil akhir sebelumnya. Ekstrak. Kalau di dalamnya ada checkpoint, pulihkan dengan \`python3 <skill>/scripts/checkpoint.py resume ${prevZip} --out /home/claude/work\`; kalau tidak, ekstrak langsung ke /home/claude/work. Baca plan/brief.md supaya brief tidak ditanya ulang.`,
-        '- Ubah HANYA file yang berkaitan dengan permintaan revisi (naskah, narasi, scenes, kode scene/pose/kamera/overlay, dsb.). Jangan mengubah mesin skill dan jangan membuat ulang dari nol. Narasi tetap bahasa Inggris. Kalau narasi atau scene berubah, perbarui file turunannya (timing, subtitle, prompt) supaya tetap sinkron.',
+        '- Ubah HANYA file yang berkaitan dengan permintaan revisi (naskah, narasi, scenes, kode scene/pose/kamera/overlay, dsb.). Jangan mengubah mesin skill dan jangan membuat ulang dari nol. Narasi tetap bahasa Inggris. Kalau narasi atau scene berubah, perbarui file turunannya (timing, subtitle, prompt, public/director.json, fishaudio) supaya tetap sinkron, dan `check_motion.py` harus OK.',
         '- Tidak ada render, tidak ada npm install, tidak ada tsc.',
         `- Setelah selesai: perbarui KEBUTUHAN_ASET_<slug>.txt (make_asset_list.py) di dalam folder proyek, lalu kemas zip final: \`python3 <skill>/scripts/build_project.py zip --project <proyek> --zip /mnt/user-data/outputs/${zip}\`.`,
         '- Setelah zip jadi, tampilkan HANYA zip itu (present_files). Jangan menampilkan CHECKPOINT_*.zip atau file lain dan jangan menulis zip lain. Zip harus di bawah 25 MB.',
@@ -1466,7 +1490,7 @@
   }
 
   const api = {
-    renumber, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
+    renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
