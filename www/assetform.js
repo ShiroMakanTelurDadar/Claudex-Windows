@@ -16,6 +16,7 @@
   const MAX_FILES = 18;
   const SECTIONS = [
     { key: 'model', title: 'Model 3D', need: 'Model yang dibutuhkan', accept: '.glb,.gltf,.vrm,.pmx' },
+    { key: 'latar', title: 'Latar tempat', need: 'Model tempat (.glb) dan screenshot bagian yang jadi latar (boleh dilingkari). Catatan posisi bisa ditulis di kolom chat.', accept: '.glb,.png,.jpg,.jpeg,.webp' },
     { key: 'anim', title: 'Animasi', need: 'Animasi yang dibutuhkan', accept: '.fbx,.bvh' },
     { key: 'audio', title: 'Suara dan Subtitle', need: 'File yang dibutuhkan', accept: '.mp3,.wav,.ogg,.m4a,.srt,.vtt' },
     { key: 'other', title: 'Gambar dan lainnya', need: 'File yang dibutuhkan', accept: '.png,.jpg,.jpeg,.webp,.mp4,.ttf,.otf', optionalSection: true },
@@ -34,6 +35,16 @@
 
   function openLink(url) {
     if (typeof openClaude === 'function') openClaude(url); else window.open(url, '_blank');
+  }
+
+  // Nama file latar diseragamkan supaya skill mengenalinya: latar1.glb, latar1_lihat.png, latar1_lihat2.png, ...
+  function latarName(file, taken) {
+    const ext = extOf(file);
+    if (ext === 'glb') return 'latar1.glb';
+    if (!/^(png|jpe?g|webp)$/.test(ext)) return '';
+    let n = 1, out = `latar1_lihat.${ext}`;
+    while (taken.indexOf(out) >= 0) out = `latar1_lihat${++n}.${ext}`;
+    return out;
   }
 
   async function writeBytes(path, u8) {
@@ -76,7 +87,7 @@
     fileIn.addEventListener('change', async () => {
       const fl = Array.from(fileIn.files || []);
       fileIn.value = '';
-      if (fl.length) await addFiles(fl);
+      if (fl.length) await addFiles(fl, pickKey);
     });
 
     async function refreshAttached() {
@@ -107,8 +118,13 @@
       return true;
     }
 
-    async function addFiles(files) {
-      for (const f of files) {
+    async function addFiles(files, key) {
+      for (let f of files) {
+        if (key === 'latar') {
+          const n = latarName(f.name, attached.map((a) => a.path));
+          if (!n) { toast(`"${f.name}": latar hanya menerima .glb atau gambar.`, 5000); continue; }
+          f = new File([f], n);
+        }
         const ext = extOf(f.name);
         if (!/^(glb|gltf|vrm|pmx|fbx|bvh|mp3|wav|ogg|m4a|srt|vtt|png|jpe?g|webp|mp4|ttf|otf)$/.test(ext)) { toast(`"${f.name}": jenis file tidak dikenal untuk aset video.`, 5000); continue; }
         const big = f.size > MAX_BYTES;
@@ -179,7 +195,7 @@
       const items = info && info.groups ? info.groups[sec.key] : [];
       const mine = attached.filter((a) => RC.assetGroup(a.path) === sec.key);
       if (sec.optionalSection && !items.length && !mine.length) return null;
-      const need = items.length
+      const need = sec.key === 'latar' && !items.length ? null : items.length
         ? el('div', { class: 'avneed' }, ...items.map((it) => el('div', { class: `avline${has(it.file) ? ' ok' : ''}` },
           el('span', { class: 'avmark', text: has(it.file) ? '✓' : '•' }),
           sec.key === 'model' ? modelText(it)
@@ -216,7 +232,7 @@
       if (loadErr) kids.push(el('div', { class: 'avwarn', text: loadErr }));
       if (info && !info.needsName && !info.readmeName) kids.push(el('div', { class: 'avwarn', text: 'KEBUTUHAN_ASET dan README tidak ditemukan di zip hasil akhir. Tambahkan aset yang kamu punya, lalu kirim.' }));
       const g = info && info.groups;
-      const any = g && (g.model.length + g.anim.length + g.audio.length + g.other.length) > 0;
+      const any = g && (g.model.length + g.latar.length + g.anim.length + g.audio.length + g.other.length) > 0;
       if (info && !any && info.needs) kids.push(el('div', { class: 'avwarn', text: 'Daftar aset tidak terbaca otomatis. Isi file kebutuhan:' }), el('pre', { class: 'avraw', text: info.needs.slice(0, 2500) }));
       for (const sec of SECTIONS) { const n = sectionNode(sec); if (n) kids.push(n); }
       kids.push(fileIn);
@@ -263,7 +279,7 @@
     (async () => {
       try {
         info = await RC.readAssetInfo(await readZipBytes(`${name}/Out/${ctx.zip}`));
-      } catch (e) { loadErr = 'Zip hasil akhir tidak bisa dibaca: ' + ((e && e.message) || e); info = { groups: { model: [], anim: [], audio: [], other: [] }, needs: '', readme: '', narr: '', narrName: '', needsName: 'x', readmeName: 'x' }; }
+      } catch (e) { loadErr = 'Zip hasil akhir tidak bisa dibaca: ' + ((e && e.message) || e); info = { groups: { model: [], latar: [], anim: [], audio: [], other: [] }, needs: '', readme: '', narr: '', narrName: '', needsName: 'x', readmeName: 'x' }; }
       paint();
     })();
     return { root, submit, count: () => attached.length };
@@ -281,5 +297,26 @@
   function submit(name, note) { return cache.api && cache.key.indexOf(name + '|') === 0 ? cache.api.submit(note) : Promise.resolve(false); }
   function reset() { cache = { key: '', node: null, api: null }; }
 
-  window.AssetForm = { node, submit, reset };
+  // Proyek belum selesai dan sedang tidak berjalan: kirim / ganti screenshot latar tanpa menunggu selesai
+  function latarButton(name, noteOf) {
+    const input = el('input', { type: 'file', multiple: true, hidden: true, accept: '.glb,.png,.jpg,.jpeg,.webp' });
+    input.addEventListener('change', async () => {
+      const list = Array.from(input.files || []);
+      input.value = '';
+      try {
+        const taken = [];
+        for (const f of list) {
+          const n = latarName(f.name, taken);
+          if (!n) { toast(`"${f.name}": latar hanya menerima .glb atau gambar.`, 5000); continue; }
+          if (f.size > MAX_BYTES) { toast(`"${f.name}" di atas 30 MB. Perkecil dulu.`, 6000); continue; }
+          await writeBytes(`${name}/Aset/${n}`, new Uint8Array(await f.arrayBuffer()));
+          taken.push(n);
+        }
+        if (taken.length) await R().setLatar(name, { files: taken, note: noteOf() });
+      } catch (e) { toast('Gagal mengirim latar: ' + ((e && e.message) || e), 7000); }
+    });
+    return el('div', { class: 'avf' }, el('button', { type: 'button', class: 'btn-g rb', text: 'Ubah latar (screenshot)', onclick: () => input.click() }), input);
+  }
+
+  window.AssetForm = { node, submit, reset, latarButton };
 })();
