@@ -157,6 +157,9 @@
         if ((await fs.list(jp('Out'))).some((f) => f.path === zip)) kids.push(window.AssetForm.node({ name: curName, zip, gate }));
       } catch (_) { /* tanpa form kalau zip tidak terbaca */ }
     }
+    if (job && job.type === 'shiro' && job.plan && !running() && !assetMode() && job.status !== 'done' && job.status !== 'cancelled' && window.AssetForm) {
+      kids.push(window.AssetForm.latarButton(curName, () => inputEl.value.trim()));
+    }
     if (running() && !finished) {
       waitEl = el('div', { class: 'cpmsg ai wait', text: `Bekerja${job && job.lastAccount ? ' di ' + shortName(job.lastAccount) : ''}...` });
       kids.push(waitEl);
