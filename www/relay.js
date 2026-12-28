@@ -231,21 +231,31 @@
   const FULL_RE = /\.(gltf|pmx|fbx)$/i;   // GLB / VRM dikirim rangka saja, tidak perlu dibagi
   async function batchAssets(job) {
     const name = job.name;
-    const zips = [], items = [];
+    const zips = [], items = [], loose = [], shots = [];
     let zipped = false;
+    const found = [];
     for (const f of await fs.list(jp(name, 'In'))) {
-      if (FULL_RE.test(f.path)) { items.push({ name: f.path.split('/').pop(), size: f.size || 0, raw: f.path }); continue; }
+      if (RC.MODEL_FILE_RE.test(f.path)) { loose.push(f); continue; }
+      if (RC.LATAR_RE.test(f.path)) { shots.push(f.path); continue; }
       if (!/\.zip$/i.test(f.path)) continue;
       const u8 = await readBytes(jp(name, 'In/' + f.path));
       const ents = u8 && RC.zipEntries(u8).filter((x) => !/\/$/.test(x.name));
       if (!ents || !ents.length || ents.some((x) => /(^|\/)(plan\/progress\.json|package\.json)$/.test(x.name))) continue;   // checkpoint / proyek lama: utuh
-      const models = ents.filter((x) => FULL_RE.test(x.name) && (x.method === 0 || x.method === 8));
+      const models = ents.filter((x) => RC.MODEL_FILE_RE.test(x.name) && (x.method === 0 || x.method === 8));
+      if (models.length) found.push({ path: f.path, u8, models, count: ents.length });
+    }
+    // Lebih dari 2 GLB / VRM: semua model satu per satu. Selain itu hanya model FULL_RE yang besar dibagi.
+    const many = RC.manyGlb(loose.map((f) => f.path).concat(...found.map((z) => z.models.map((x) => x.name))));
+    const moved = many ? RC.MODEL_FILE_RE : FULL_RE;
+    for (const f of loose) if (moved.test(f.path)) items.push({ name: f.path.split('/').pop(), size: f.size || 0, raw: f.path });
+    for (const z of found) {
+      const models = z.models.filter((x) => moved.test(x.name));
       if (!models.length) continue;
-      zips.push({ path: f.path, u8, models, rest: ents.length - models.length });
+      zips.push({ path: z.path, u8: z.u8, models, rest: z.count - models.length });
       for (const x of models) { items.push({ name: x.name.split('/').pop(), size: x.csize, zip: zips.length - 1, entry: x.name }); zipped = true; }
     }
     const total = items.reduce((s, x) => s + x.size, 0);
-    if (total <= RC.ASSET_BATCH_BYTES) return false;
+    if (!items.length || (!many && total <= RC.ASSET_BATCH_BYTES)) return false;
     const batches = RC.assetBatches(items);
     const all = items.map((x) => x.name);
     const steps = [];
@@ -263,6 +273,15 @@
       for (let z = 0; z < zips.length; z++) {
         const mine = new Set(batches[k].filter((x) => x.zip === z).map((x) => x.entry));
         if (!mine.size) continue;
+        // GLB / VRM dari zip ditulis lepas supaya rigUploads mengirim versi rangka (latar tetap utuh)
+        for (const x of zips[z].models.filter((m) => mine.has(m.name) && RIG_RE.test(m.name))) {
+          const own = `${dir}/${x.name.split('/').pop()}`;
+          await writeBytes(jp(name, own), await RC.zipRead(zips[z].u8, x));
+          paths.push(own);
+          job.assets.push(own);
+          mine.delete(x.name);
+        }
+        if (!mine.size) continue;
         for (const x of zips[z].models.filter((m) => mine.has(m.name))) {
           const own = `Aset/asli/${x.name.split('/').pop()}`;
           await writeBytes(jp(name, own), await RC.zipRead(zips[z].u8, x));
@@ -273,12 +292,19 @@
         await writeBytes(jp(name, out), part ? part.data : zips[z].u8);
         paths.push(out);
       }
+      // Screenshot latar ikut kiriman model latarnya
+      if (RC.LATAR_RE.test(batches[k][0].name)) {
+        for (const f of shots.splice(0)) {
+          await g().projMove({ from: jp(name, 'In/' + f), to: jp(name, `${dir}/${f}`) });
+          paths.push(`${dir}/${f}`);
+        }
+      }
       steps.push(Object.assign(RC.assetBatchStep(batches[k].map((x) => x.name), all, k, batches.length), { assetPaths: paths }));
     }
     // Zip asli dipindah ke Aset/sumber; yang bukan model dikemas ulang di In/
     if (zipped) {
       for (const z of zips) {
-        const rest = z.rest ? RC.slimZip(z.u8, (n) => !FULL_RE.test(n), true) : null;
+        const rest = z.rest ? RC.slimZip(z.u8, (n) => !moved.test(n), true) : null;
         await g().projMove({ from: jp(name, 'In/' + z.path), to: jp(name, 'Aset/sumber/' + z.path) });
         if (rest) await writeBytes(jp(name, 'In/' + z.path), rest.data);
       }
@@ -1172,14 +1198,23 @@
         const hit = (await fs.list(jp(name, p.slice(0, i)))).find((f) => f.path === p.slice(i + 1));
         sized.push({ name: p.slice(i + 1), size: (hit && hit.size) || 0, path: p });
       }
-      const models = sized.filter((x) => FULL_RE.test(x.name));
+      const many = RC.manyGlb(sized.map((x) => x.name));
+      const models = sized.filter((x) => (many ? /\.(glb|gltf|vrm|pmx|fbx)(\.info\.txt)?$/i : FULL_RE).test(x.name));
       let batches = [];
       let rest = send;
-      if (models.reduce((s, x) => s + x.size, 0) > RC.ASSET_BATCH_BYTES) {
+      if (many || models.reduce((s, x) => s + x.size, 0) > RC.ASSET_BATCH_BYTES) {
         const groups = RC.assetBatches(models);
         batches = groups.map((b, k) => Object.assign(RC.assetBatchStep(b.map((x) => x.name), models.map((x) => x.name), k, groups.length), { assetPaths: b.map((x) => x.path) }));
         rest = send.filter((p) => !models.some((m) => m.path === p));
         job.assetSplit = true;
+        // Screenshot latar ikut kiriman model latarnya, bukan tahap pasang umum
+        const at2 = batches.findIndex((s) => s.assetPaths.some((p) => RC.LATAR_RE.test(p)));
+        if (at2 >= 0) {
+          const shots = rest.filter((p) => RC.LATAR_RE.test(p));
+          batches[at2].assetPaths = batches[at2].assetPaths.concat(shots);
+          if (o.note) batches[at2].instructions += '\nCatatan posisi latar: ' + String(o.note).slice(0, 600);
+          rest = rest.filter((p) => !shots.includes(p));
+        }
       }
       const step = Object.assign(RC.installStep(rest.map((p) => p.split('/').pop()), o.missing, o.note, o.roles), { assetPaths: rest });
       const latar = rest.filter((p) => RC.LATAR_RE.test(p)).map((p) => p.split('/').pop());
@@ -1241,19 +1276,33 @@
     if (!outs.some((f) => f.path === prev.zip)) { notice('Hasil akhir tidak ditemukan', `File ${prev.zip} sudah tidak ada di Output file proyek ini, jadi aset tidak bisa dipasang.`); return false; }
     const idx = job.plan.steps.length;
     const n = job.plan.steps.filter((x) => x.assets).length + 1;
-    const step = RC.assetStep(idx, files, o.missing, o.note, n, o.roles);
-    step.assetPaths = await stashAssets(job, files, step.id);
-    // Model menyusul setelah proyek jadi: kode harus disesuaikan ke rangka model itu, bukan sekadar disalin
-    const latar = files.filter((x) => RC.LATAR_RE.test(x));
-    if (latar.length) step.instructions += RC.latarText(latar, o.note);
-    if (files.some((x) => /\.(glb|vrm)$/i.test(x) && !RC.LATAR_RE.test(x))) step.instructions += '\nADA MODEL BARU. Ini mengalahkan "jangan mengubah hal lain": pasang ke public/model/ sesuai slotnya, jalankan `python3 scripts/scan_model.py <proyek>`, `facing.py`, `theme.py` (folder skill shirovideo), baca plan/scan/*.md, lalu sesuaikan pose, kamera, dan ekspresi yang tidak cocok dengan rangka model itu. Baris CHECK / PERINGATAN: perbaiki dengan --set atau katakan terus terang, jangan menebak. File .glb / .vrm terlampir bisa versi rangka saja (tanpa geometri): itu normal. Tulis aset_peta.json.';
-    if (step.assetPaths.some((p) => p.indexOf('/kirim/') >= 0)) step.instructions += '\nModel besar dilampirkan sebagai versi ringan (tekstur dikecilkan) atau *.info.txt (hanya daftar nama). Aplikasi menimpanya dengan file asli saat ekstrak; jangan masukkan ke zip.';
-    step.instructions += '\nZip hasil harus di bawah 25 MB: kalau aset terlalu besar untuk dimasukkan, jangan dimasukkan ke zip; cukup dipakai untuk sinkronisasi dan dicatat di KEBUTUHAN_ASET.';
-    job.plan.steps.push(step);
+    // Lebih dari 2 GLB / VRM: satu tahap (satu kiriman) per model, file lain di tahap terakhir
+    let groups = [files];
+    if (RC.manyGlb(files)) {
+      const models = RC.assetBatches(files.filter((f) => RC.MODEL_FILE_RE.test(f)).map((f) => ({ name: f }))).map((b) => [b[0].name]);
+      let rest = files.filter((f) => !RC.MODEL_FILE_RE.test(f));
+      const env = models.find((m) => RC.LATAR_RE.test(m[0]));
+      if (env) { env.push(...rest.filter((f) => RC.LATAR_RE.test(f))); rest = rest.filter((f) => !RC.LATAR_RE.test(f)); }
+      groups = rest.length ? models.concat([rest]) : models;
+      job.assetSplit = true;
+    }
+    const send = await stashAssets(job, files, 's' + (idx + 1));
+    groups.forEach((group, k) => {
+      const step = RC.assetStep(idx + k, group, k === groups.length - 1 ? o.missing : [], o.note, n + k, o.roles);
+      step.assetPaths = group.map((f) => send[files.indexOf(f)]);
+      if (groups.length > 1) step.instructions += `\nKiriman ${k + 1} dari ${groups.length}: kerjakan hanya file terlampir. File lain datang di kiriman lain; jangan diminta, jangan dikarang.`;
+      // Model menyusul setelah proyek jadi: kode harus disesuaikan ke rangka model itu, bukan sekadar disalin
+      const latar = group.filter((x) => RC.LATAR_RE.test(x));
+      if (latar.length) step.instructions += RC.latarText(latar, o.note);
+      if (group.some((x) => /\.(glb|vrm)$/i.test(x) && !RC.LATAR_RE.test(x))) step.instructions += '\nADA MODEL BARU. Ini mengalahkan "jangan mengubah hal lain": pasang ke public/model/ sesuai slotnya, jalankan `python3 scripts/scan_model.py <proyek>`, `facing.py`, `theme.py` (folder skill shirovideo), baca plan/scan/*.md, lalu sesuaikan pose, kamera, dan ekspresi yang tidak cocok dengan rangka model itu. Baris CHECK / PERINGATAN: perbaiki dengan --set atau katakan terus terang, jangan menebak. File .glb / .vrm terlampir bisa versi rangka saja (tanpa geometri): itu normal. Tulis aset_peta.json.';
+      if (step.assetPaths.some((p) => p.indexOf('/kirim/') >= 0)) step.instructions += '\nModel besar dilampirkan sebagai versi ringan (tekstur dikecilkan) atau *.info.txt (hanya daftar nama). Aplikasi menimpanya dengan file asli saat ekstrak; jangan masukkan ke zip.';
+      step.instructions += '\nZip hasil harus di bawah 25 MB: kalau aset terlalu besar untuk dimasukkan, jangan dimasukkan ke zip; cukup dipakai untuk sinkronisasi dan dicatat di KEBUTUHAN_ASET.';
+      job.plan.steps.push(step);
+    });
     job.status = 'queued'; job.error = ''; job.waitUntil = 0; job.stageFails = {};
     await saveJob(job);
     await writeProgress(job);
-    await logEv(name, 'assets', { n, tag: step.id, files: files.length });
+    await logEv(name, 'assets', { n, tag: job.plan.steps[idx].id, files: files.length });
     toast(`${files.length} aset dikirim. Memulai...`, 4000);
     await refreshJobs();
     await runJob(name);
