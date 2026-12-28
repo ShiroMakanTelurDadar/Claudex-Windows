@@ -155,19 +155,51 @@
       if (!mine.length) continue;
       const gone = new Set();
       for (const c of mine) {
+        if (run.cancel) break;
         let ok = false;
         for (let t = 0; t < 3 && !ok && !run.cancel; t++) {
           let dr; try { dr = await G.bait({ accountId: a.id, url: c.url, mode: 'delete', timeoutMs: 60000 }); } catch (_) { dr = { state: 'fail' }; }
-          if (dr.error === 'cancel' || dr.error === 'busy') break;
+          if (dr.error === 'cancel' || dr.error === 'busy') { c.skip = true; break; }
           ok = dr.state === 'deleted';
         }
-        if (ok) { gone.add(c.url); del++; } else left++;
+        // Gagal dicoba lagi oleh sweepDone. Setelah MAX_PURGE putaran dilepas dari daftar (hapus manual)
+        if (!ok && !c.skip && !run.cancel) c.fails = (c.fails || 0) + 1;
+        delete c.skip;
+        if (ok) { gone.add(c.url); del++; }
+        else { left++; if (c.fails >= MAX_PURGE) { gone.add(c.url); await logEv(project, 'chat-del-fail', { account: a.name, try: c.fails }); } }
       }
       reg[a.id] = (reg[a.id] || []).filter((x) => !(x.project === project && gone.has(x.url)));
       await fs.write('_chats/registry.json', JSON.stringify(reg));
     }
     await logEv(project, 'chat-purge', { del, left });
     return { del, left };
+  }
+
+  // Sapu chat sisa milik proyek yang sudah SELESAI (hapus gagal, atau aplikasi ditutup di tengah penghapusan).
+  // Jalan saat aplikasi dibuka dan tiap SWEEP_MS. Proyek yang mau dijalankan menghentikannya lebih dulu (lihat runJob).
+  const SWEEP_MS = 10 * 60000;
+  const MAX_PURGE = 6;
+  let sweep = null;   // {cancel, p}
+  function sweepDone() {
+    if (sweep || running || !ready() || (window.AnswerMode && window.AnswerMode.active)) return;
+    if (typeof checking !== 'undefined' && (checking || (typeof resumeBusy !== 'undefined' && resumeBusy))) return;
+    const run = sweep = { cancel: false, p: null };
+    run.p = (async () => {
+      let held = false;
+      try {
+        const projects = new Set(Object.values(await loadReg()).flat().map((x) => x.project));
+        for (const name of projects) {
+          if (run.cancel) break;
+          const j = await loadJob(name);
+          if (!j || j.status !== 'done') continue;
+          if (!held) {
+            if (typeof checking !== 'undefined') { if (checking) break; checking = true; held = true; }
+          }
+          await purgeProjectChats(run, name);
+        }
+      } catch (_) { /* dicoba lagi di putaran berikutnya */ }
+      finally { if (held) checking = false; sweep = null; }
+    })();
   }
 
   // ---------- Prompt ----------
@@ -343,6 +375,8 @@
     for (const path of paths) {
       const rel = path.slice(job.name.length + 1);
       try {
+        // Latar di atas 10 MB tidak ikut zip hasil: file aslinya harus dipasang lagi saat Ekstrak
+        if (RIG_RE.test(path) && RC.LATAR_RE.test(path)) keepOriginal(job, rel);
         if (RIG_RE.test(path) && !RC.LATAR_RE.test(path)) {
           const u8 = await readBytes(path);
           const rig = await rigCopy(job, path.split('/').pop(), u8);
@@ -454,7 +488,24 @@
   }
 
   async function attachmentsFor(job, cur) {
-    return rigUploads(job, await rawAttachmentsFor(job, cur));
+    const raw = await rawAttachmentsFor(job, cur);
+    return rigUploads(job, raw.concat(await scanModels(job, cur, raw)));
+  }
+  // Tahap Scan model harus menerima modelnya: zip tahap tidak membawa model, jadi tanpa ini rig.json tidak pernah
+  // dibuat dan karakter diam berpose T. Yang terkirim versi rangka (lewat rigUploads), jadi kecil.
+  async function scanModels(job, cur, have) {
+    if (cur.kind !== 'step' || !String(cur.step.title || '').startsWith(RC.SHIRO_SCAN_TITLE)) return [];
+    const base = (p) => p.split('/').pop().toLowerCase();
+    const seen = new Set(have.map(base));
+    const out = [];
+    for (const rel of job.assets || []) {
+      if (!RIG_RE.test(rel) || RC.LATAR_RE.test(rel) || seen.has(base(rel))) continue;
+      const path = jp(job.name, rel), i = path.lastIndexOf('/');
+      if (!(await fs.list(path.slice(0, i))).some((f) => f.path === path.slice(i + 1))) continue;
+      seen.add(base(rel));
+      out.push(path);
+    }
+    return out;
   }
   async function rawAttachmentsFor(job, cur) {
     // Permintaan rencana: zip dari pemilik proyek ikut dilampirkan supaya rencana dibuat berdasarkan isinya
@@ -555,7 +606,9 @@
   }
   // Satu-satunya tempat prompt tahap disusun: dipakai promptFor (JS) dan chainSpecFor (prompt untuk native), supaya keduanya tidak bisa berbeda
   function stepPromptText(job, step, index, progress, inFiles, brief) {
-    return (job.assetSplit ? RC.MODEL_SKIP_NOTE + '\n\n' : '') + RC.buildStepPrompt({
+    const scan = String(step.title || '').startsWith(RC.SHIRO_SCAN_TITLE);   // tahap ini dilampiri model
+    const latar = job.type === 'shiro' && (job.assets || []).some((p) => /\.glb$/i.test(p) && RC.LATAR_RE.test(p));
+    return (job.assetSplit && !scan ? RC.MODEL_SKIP_NOTE + '\n\n' : '') + (latar ? RC.LATAR_PAKAI_NOTE + '\n\n' : '') + RC.buildStepPrompt({
       plan: job.plan, step, index, inFiles, type: job.type, saver: !limitsOf(job),
       // percobaan ke-2 dan ke-3 sebuah tahap: sertakan petunjuk cari penyebab (tahap yang belum pernah gagal: kosong)
       hint: [hintFor(job), RC.retryHint((job.tries && job.tries[step.id]) || 0, MAX_TRIES, job.tryWhy && job.tryWhy[step.id])].filter(Boolean).join('\n'),
@@ -628,6 +681,7 @@
     if (running) { toast('Ada proyek lain yang sedang berjalan.'); return; }
     const G = g();
     if (!ready()) { toast('Butuh APK versi terbaru (fitur estafet belum ada di APK ini).'); return; }
+    if (sweep) { sweep.cancel = true; toast('Menyelesaikan penghapusan chat lama...'); await sweep.p; if (running) return; }
     { const j0 = await loadJob(name); if (j0 && premiumLocked(j0.type)) { toast('Proyek ini memakai jenis yang belum ada di paketmu. Beli paketnya atau VIP, lalu aktifkan kode di Control > Premium.', 6000); return; } }
     { const j0 = await loadJob(name); if (j0 && !j0.plan && j0.type === 'doc' && !String((j0.form && j0.form.judul) || '').trim() && !(j0.form && j0.form.mode === 'format')) { toast('Isi judul laporan di template dulu.', 6000); return; } }
     { const j0 = await loadJob(name); if (j0 && !j0.plan && j0.type === 'doc' && j0.form && j0.form.mode === 'format' && !(await inZips(name, 'doc')).length) { toast('Lampirkan file .docx yang mau disesuaikan formatnya lewat Input file dulu.', 6000); return; } }
@@ -849,7 +903,11 @@
         cur = c2;
         tag = cur.kind === 'step' ? cur.step.id : cur.kind;
       }
-      if (res.error === 'cancel' || run.cancel) break;
+      if (res.error === 'cancel' || run.cancel) {
+        // Chat yang terlanjur dibuat tetap dicatat supaya ikut terhapus saat proyek selesai
+        try { await trimChats(run, a, res.url, name, true); } catch (_) {}
+        break;
+      }
       if (res.error === 'busy') {
         job.status = 'queued'; job.error = 'Sesi tersembunyi sedang dipakai proses lain. Coba lagi sebentar.';
         await saveJob(job); return;
@@ -1152,6 +1210,7 @@
     try { res = await g().bait({ accountId: acc.id, url, mode: 'collect', expect: isShiroStep(job, cur.step) ? 'shiro' : cur.step.zip, timeoutMs: 120000 }); }
     catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
     finally { checking = false; }
+    try { await trimChats({ cancel: false }, acc, url, name, true); } catch (_) {}
     let ok = false;
     try {
       if (isShiroStep(job, cur.step)) {
@@ -1878,6 +1937,8 @@
     }
     await refreshJobs();
     if (launch) setTimeout(() => runJob(launch), 1500);
+    setTimeout(sweepDone, 8000);
+    setInterval(sweepDone, SWEEP_MS);
   }
 
   window.Relay = {
