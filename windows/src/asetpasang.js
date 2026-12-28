@@ -45,7 +45,8 @@ function pasangAset(root, sources) {
     if (!dst) dst = findByName(path.join(root, 'public'), low);
     if (!dst) {
       let rel = '';
-      if (/^(glb|gltf|vrm|pmx)$/.test(ext)) rel = `public/model/${name}`;
+      if (/^latar\d*\.glb$/i.test(name)) rel = `public/env/${name}`;
+      else if (/^(glb|gltf|vrm|pmx)$/.test(ext)) rel = `public/model/${name}`;
       else if (/^(fbx|bvh)$/.test(ext)) rel = `public/anim/${name}`;
       else if ((ext === 'mp3' || ext === 'srt') && count(ext) === 1) rel = `public/narration.${ext}`;
       else rel = `public/${name}`;
