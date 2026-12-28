@@ -317,7 +317,7 @@
     for (const path of paths) {
       const rel = path.slice(job.name.length + 1);
       try {
-        if (RIG_RE.test(path)) {
+        if (RIG_RE.test(path) && !RC.LATAR_RE.test(path)) {
           const u8 = await readBytes(path);
           const rig = await rigCopy(job, path.split('/').pop(), u8);
           keepOriginal(job, rel);
@@ -327,7 +327,7 @@
         if (/^In\/.*\.zip$/i.test(rel)) {
           const u8 = await readBytes(path);
           const ents = u8 && RC.zipEntries(u8).filter((x) => !/\/$/.test(x.name));
-          const models = (ents || []).filter((x) => RIG_RE.test(x.name) && (x.method === 0 || x.method === 8));
+          const models = (ents || []).filter((x) => RIG_RE.test(x.name) && !RC.LATAR_RE.test(x.name) && (x.method === 0 || x.method === 8));
           if (models.length && !ents.some((x) => /(^|\/)(plan\/progress\.json|package\.json)$/.test(x.name))) {
             const rigs = [];
             for (const x of models) {
@@ -338,7 +338,7 @@
               keepOriginal(job, 'Aset/asli/' + n);
             }
             if (ents.length > models.length) {
-              const rest = RC.slimZip(u8, (n) => !RIG_RE.test(n), true);
+              const rest = RC.slimZip(u8, (n) => !RIG_RE.test(n) || RC.LATAR_RE.test(n), true);
               const to = jp(job.name, 'State/unggah/' + path.split('/').pop());
               await writeBytes(to, rest ? rest.data : u8);
               out.push(to);
@@ -1182,6 +1182,8 @@
         job.assetSplit = true;
       }
       const step = Object.assign(RC.installStep(rest.map((p) => p.split('/').pop()), o.missing, o.note, o.roles), { assetPaths: rest });
+      const latar = rest.filter((p) => RC.LATAR_RE.test(p)).map((p) => p.split('/').pop());
+      if (latar.length) step.instructions += RC.latarText(latar);
       const steps = job.plan.steps.slice(0, at).concat(batches, rest.length || !batches.length ? [step] : [], job.plan.steps.slice(at));
       // Tahap terakhir juga butuh narasi dan subtitle (file kecil) untuk pemeriksaan sinkronisasi
       const small = send.filter((p) => /\.(mp3|wav|m4a|ogg|srt|vtt)$/i.test(p));
@@ -1197,6 +1199,28 @@
     await logEv(name, o.skip ? 'assets-skip' : 'assets', o.skip ? {} : { files: o.files.length, tag: (job.plan.steps[job.plan.steps.findIndex((s) => s.gate) + 1] || {}).id });
     await refreshJobs();
     await runJob(name);
+    return true;
+  }
+
+  // Ubah latar saat proyek BELUM selesai (dijeda / berhenti): screenshot ditempel ke tahap berikutnya yang belum selesai.
+  async function setLatar(name, o) {
+    if (running) { notice('Proyek sedang berjalan', 'Jeda dulu proyeknya, lalu kirim latar.'); return false; }
+    const job = await loadJob(name);
+    if (!job || job.type !== 'shiro' || !job.plan) return false;
+    const step = job.plan.steps.find((s) => !s.gate && ((job.steps || {})[s.id] || {}).status !== 'done');
+    if (!step) { notice('Tidak ada tahap tersisa', 'Kirim latar lewat form Asset Video.'); return false; }
+    const have = (await fs.list(jp(name, 'Aset'))).map((f) => f.path).filter((p) => p.indexOf('/') < 0);
+    const files = (o.files || []).filter((f) => have.indexOf(f) >= 0 && RC.LATAR_RE.test(f));
+    if (!files.length) return false;
+    const send = await stashAssets(job, files, `latar_${Date.now()}`);
+    const base = (p) => p.split('/').pop().toLowerCase();
+    step.assetPaths = (step.assetPaths || []).filter((p) => !send.some((n) => base(n) === base(p))).concat(send);
+    step.instructions += RC.latarText(files, o.note);
+    await saveJob(job);
+    await fs.write(jp(name, 'State/plan.json'), JSON.stringify(job.plan, null, 1));
+    await logEv(name, 'latar', { tag: step.id, files: files.length });
+    toast(`Latar masuk ke tahap "${step.title}". Ketuk ▶ untuk melanjutkan.`, 6000);
+    await refreshJobs();
     return true;
   }
 
@@ -1220,7 +1244,9 @@
     const step = RC.assetStep(idx, files, o.missing, o.note, n, o.roles);
     step.assetPaths = await stashAssets(job, files, step.id);
     // Model menyusul setelah proyek jadi: kode harus disesuaikan ke rangka model itu, bukan sekadar disalin
-    if (files.some((x) => /\.(glb|vrm)$/i.test(x))) step.instructions += '\nADA MODEL BARU. Ini mengalahkan "jangan mengubah hal lain": pasang ke public/model/ sesuai slotnya, jalankan `python3 scripts/scan_model.py <proyek>`, `facing.py`, `theme.py` (folder skill shirovideo), baca plan/scan/*.md, lalu sesuaikan pose, kamera, dan ekspresi yang tidak cocok dengan rangka model itu. Baris CHECK / PERINGATAN: perbaiki dengan --set atau katakan terus terang, jangan menebak. File .glb / .vrm terlampir bisa versi rangka saja (tanpa geometri): itu normal. Tulis aset_peta.json.';
+    const latar = files.filter((x) => RC.LATAR_RE.test(x));
+    if (latar.length) step.instructions += RC.latarText(latar, o.note);
+    if (files.some((x) => /\.(glb|vrm)$/i.test(x) && !RC.LATAR_RE.test(x))) step.instructions += '\nADA MODEL BARU. Ini mengalahkan "jangan mengubah hal lain": pasang ke public/model/ sesuai slotnya, jalankan `python3 scripts/scan_model.py <proyek>`, `facing.py`, `theme.py` (folder skill shirovideo), baca plan/scan/*.md, lalu sesuaikan pose, kamera, dan ekspresi yang tidak cocok dengan rangka model itu. Baris CHECK / PERINGATAN: perbaiki dengan --set atau katakan terus terang, jangan menebak. File .glb / .vrm terlampir bisa versi rangka saja (tanpa geometri): itu normal. Tulis aset_peta.json.';
     if (step.assetPaths.some((p) => p.indexOf('/kirim/') >= 0)) step.instructions += '\nModel besar dilampirkan sebagai versi ringan (tekstur dikecilkan) atau *.info.txt (hanya daftar nama). Aplikasi menimpanya dengan file asli saat ekstrak; jangan masukkan ke zip.';
     step.instructions += '\nZip hasil harus di bawah 25 MB: kalau aset terlalu besar untuk dimasukkan, jangan dimasukkan ke zip; cukup dipakai untuk sinkronisasi dan dicatat di KEBUTUHAN_ASET.';
     job.plan.steps.push(step);
@@ -1727,7 +1753,7 @@
   }
 
   window.Relay = {
-    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, addGateAssets, collectManual, transferForm, settingsForm, testTransfer,
+    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, addGateAssets, setLatar, collectManual, transferForm, settingsForm, testTransfer,
     // dipakai halaman estafet (chat.js)
     ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, copyLogText, exportProject, cleanStages, deleteProject, cancelRun, armWake,
     isRunning: (n) => !!(running && (!n || running.name === n)),
