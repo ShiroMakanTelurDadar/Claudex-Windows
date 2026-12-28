@@ -169,6 +169,9 @@
   const MODEL_FILE_RE = /\.(glb|gltf|vrm|pmx|fbx)$/i;
   const MODEL_BIN_RE = /(^|\/)public\/model\/[^/]+\.(glb|gltf|vrm|pmx)$/i;
   const MODEL_SKIP_NOTE = 'MODEL DAN LAMPIRAN: file public/model/*.glb / .vrm / .pmx sengaja TIDAK ikut zip yang dilampirkan supaya unggahan kecil. Laporan HILANG dari `checkpoint.py resume` untuk file itu diabaikan; jangan kerjakan ulang dan jangan memintanya. Pakai nama tulang / morph / animasi dari plan/aset.md. Model itu sudah dipindai saat dipasang (public/model/rig.json dan plan/scan/): di tahap Scan model cukup periksa laporan itu, jangan tandai --skip hanya karena file modelnya tidak ada. Jangan masukkan file model ke zip tahap.';
+  // Lebih dari MANY_GLB file .glb / .vrm (karakter, kota, latar, apa pun): kirim satu per satu, berapa pun ukurannya.
+  const MANY_GLB = 2;
+  const manyGlb = (names) => names.filter((n) => /\.(glb|vrm)(\.info\.txt)?$/i.test(String(n))).length > MANY_GLB;
   // items = [{ name, size }] -> [[item], [item], ...]. Satu model per tahap; narator lebih dulu, sisanya menurut nama.
   function assetBatches(items) {
     const rank = (x) => (/narr?at[oe]r/i.test(String(x.name)) ? 0 : 1);
@@ -176,11 +179,18 @@
   }
   // Tahap pasang untuk satu kiriman. names = isi kiriman ini, all = semua model, k mulai 0.
   function assetBatchStep(names, all, k, n) {
+    if (LATAR_RE.test(names[0])) return {
+      title: `Pasang model ${k + 1}/${n}`,
+      assetBatch: true,
+      instructions: `HANYA pasang dan pindai model latar kiriman ${k + 1} dari ${n}: ${names[0]}. Semua model pemilik proyek: ${all.join(', ')} (yang lain datang di kiriman lain; jangan diminta, jangan dikarang). ` +
+        'Bila belum ada ruang kerja, buka dengan build_project.py init. Bila narration.mp3 / narration.srt terlampir, salin ke public/. Jangan jalankan scan_model.py untuk file latar. Sertakan hasilnya di zip tahap tanpa menimpa isi kiriman sebelumnya. Jangan masukkan file model ke zip. Satu chat pendek.' +
+        latarText(names),
+    };
     return {
       title: `Pasang model ${k + 1}/${n}`,
       assetBatch: true,
       instructions: `HANYA pasang dan periksa model kiriman ${k + 1} dari ${n}: ${names.join(', ')}. Semua model pemilik proyek: ${all.join(', ')} (yang lain datang di kiriman lain; jangan diminta, jangan dikarang). ` +
-        'Bila belum ada ruang kerja, buka dengan build_project.py init. Bila narration.mp3 / narration.srt terlampir, salin ke public/. Lampiran lain (naskah, narasi txt, gambar) simpan di folder proyek supaya ikut zip tahap. Pasang model ke public/model/ sesuai perannya (jangan memetakan tulang dengan tangan). Lalu pindai HANYA model ini selagi filenya ada: `python3 scripts/scan_model.py <proyek> --file <nama file hasil pasang>` (di folder skill shirovideo; hasilnya digabung ke public/model/rig.json; lewati untuk .fbx / .pmx). Sertakan public/model/rig.json dan plan/scan/ di zip tahap. TAMBAHKAN catatan pasang ke plan/aset.md dan aset_peta.json {"nama file asli": "public/..."} tanpa menimpa isi kiriman sebelumnya. ' +
+        'Bila belum ada ruang kerja, buka dengan build_project.py init. Bila narration.mp3 / narration.srt terlampir, salin ke public/. Lampiran lain (naskah, narasi txt, gambar) simpan di folder proyek supaya ikut zip tahap. Pasang model ke public/model/ sesuai perannya (jangan memetakan tulang dengan tangan). Lalu pindai HANYA model ini selagi filenya ada: `python3 scripts/scan_model.py <proyek> --file <nama file hasil pasang>` (di folder skill shirovideo; hasilnya digabung ke public/model/rig.json; lewati untuk .fbx / .pmx). Kalau model ini bukan karakter (kota, ruangan, properti), jangan dipaksa punya rig: cukup catat jenis dan perannya di plan/aset.md. Sertakan public/model/rig.json dan plan/scan/ di zip tahap. TAMBAHKAN catatan pasang ke plan/aset.md dan aset_peta.json {"nama file asli": "public/..."} tanpa menimpa isi kiriman sebelumnya. ' +
         'Jangan kerjakan tahap skill lain. Jangan masukkan file model ke zip. Satu chat pendek.',
     };
   }
@@ -1501,7 +1511,7 @@
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
-    buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
+    buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, manyGlb, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RelayCore = api;
