@@ -45,6 +45,13 @@ Pasang skill versi sama (2.16) di semua akun.
 - Lampiran `.vrm` diterima.
 Pasang skill versi sama (2.21) di semua akun.
 
+## Skill shirovideo v2.33
+
+- Tahap **Scan model** mengikuti aturan wajah v2.26/v2.31 (`tambah_wajah.py`, mulut 2D). Aplikasi mengunggah GLB/VRM sebagai versi rangka tanpa geometri, jadi kedip dan mulut tidak bisa ditambahkan untuk model tanpa rig wajah di alur aplikasi.
+- Tahap sinkron menjalankan `facing.py` dan `theme.py`.
+- Tahap kode membaca `gaya-video.md`, `background.md`, dan aturan ekspresi wajah.
+Pasang skill versi sama (2.33) di semua akun.
+
 ## Render video (proyek Claudex vid)
 
 Proyek vid yang selesai menampilkan tombol **📂 Ekstrak** di panel Output. Tombol ini mengekstrak zip hasil akhir ke `Downloads\Claudex\<proyek>\<nama zip>` (folder baru tiap kali, tidak menimpa) lalu menawarkan **Buka folder**.
