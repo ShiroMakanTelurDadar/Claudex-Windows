@@ -40,8 +40,9 @@
   const name = (a) => (typeof shortName === 'function' ? shortName(a.name) : a.name);
   const accs = () => (typeof accounts !== 'undefined' ? accounts : []);
   const jp = (rest) => `${curName}/${rest}`;
-  // Form aset: proyek Claudex vid yang sudah selesai dan sedang tidak berjalan
-  const assetMode = () => !!(job && job.type === 'shiro' && job.plan && (job.status === 'done' || job.status === 'waiting_assets') && !running());
+  // Form aset: saat jeda aset, atau proyek selesai HANYA kalau diminta lewat ✎ Revisi > Upload ulang aset
+  let assetFor = '';
+  const assetMode = () => !!(job && job.type === 'shiro' && job.plan && (job.status === 'waiting_assets' || (job.status === 'done' && assetFor === curName)) && !running());
   const running = () => !!(R() && R().isRunning && R().isRunning(curName));
   const hhmm = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
@@ -149,12 +150,15 @@
       const lastT = evs.length ? evs[evs.length - 1].t : Date.now();
       kids.push(el('div', { class: 'cpmsg sys fin', text: `${hhmm(lastT)}  ✓ Proyek selesai.` }));
     }
-    // Claudex vid selesai: form Asset Video (daftar aset dari zip hasil akhir). Dikirim lewat tombol ➤, bukan ▶.
+    // Form Asset Video (daftar aset dari zip), hanya saat assetMode(). Dikirim lewat tombol ➤, bukan ▶.
     if (assetMode() && window.AssetForm) {
       try {
         const gate = job.status === 'waiting_assets';
         const zip = (gate ? job.plan.steps.find((s) => s.gate) : job.plan.steps[job.plan.steps.length - 1]).zip;
-        if ((await fs.list(jp('Out'))).some((f) => f.path === zip)) kids.push(window.AssetForm.node({ name: curName, zip, gate }));
+        if ((await fs.list(jp('Out'))).some((f) => f.path === zip)) {
+          kids.push(window.AssetForm.node({ name: curName, zip, gate }));
+          if (!gate) kids.push(el('button', { type: 'button', class: 'btn-g rb', text: 'Batal upload aset', onclick: () => { assetFor = ''; refreshAll(true); } }));
+        }
       } catch (_) { /* tanpa form kalau zip tidak terbaca */ }
     }
     if (job && job.type === 'shiro' && job.plan && !running() && !assetMode() && job.status !== 'done' && job.status !== 'cancelled' && window.AssetForm) {
@@ -292,11 +296,13 @@
     const cnt = el('div', { class: 'hint2', text: `0/${RC.REVISION_MAX}` });
     ta.addEventListener('input', () => { cnt.textContent = `${ta.value.length}/${RC.REVISION_MAX}`; });
     const go = el('button', { type: 'button', class: 'btn sm rb', text: '➤ Kirim revisi' });
+    // Claudex vid: form aset baru tampil kalau revisinya memang perlu upload ulang aset
+    const up = job.type === 'shiro' ? el('button', { type: 'button', class: 'btn-g rb', text: '⬆ Upload ulang aset', onclick: () => { const t = ta.value.trim(); m.remove(); assetFor = name; inputEl.value = t; refreshAll(true); } }) : null;
     const m = r.modal(
       el('b', { text: `Revisi: ${name}` }),
       el('div', { class: 'hint2', text: 'Revisi dikerjakan dari hasil akhir yang sudah ada. Yang tidak kamu sebut tidak diubah.' }),
       ta, cnt,
-      el('div', { class: 'rbtns' }, go, el('button', { type: 'button', class: 'btn-g rb', text: 'Batal', onclick: () => m.remove() })),
+      el('div', { class: 'rbtns' }, go, up, el('button', { type: 'button', class: 'btn-g rb', text: 'Batal', onclick: () => m.remove() })),
     );
     go.onclick = async () => {
       const t = ta.value.trim();
@@ -335,7 +341,7 @@
     // Proyek vid selesai: ➤ = kirim aset dari form dan langsung jalankan proyek (isi kotak = catatan tambahan)
     if (assetMode() && window.AssetForm) {
       sendBtn.disabled = true;
-      try { if (await window.AssetForm.submit(curName, inputEl.value.trim())) { inputEl.value = ''; autosize(); } } finally { sendBtn.disabled = false; }
+      try { if (await window.AssetForm.submit(curName, inputEl.value.trim())) { assetFor = ''; inputEl.value = ''; autosize(); } } finally { sendBtn.disabled = false; }
       setTimeout(refreshAll, 400);
       return;
     }
@@ -831,7 +837,7 @@
 
   function openChat(n) {
     if (!page) build();
-    curName = n; job = null; timeline = ''; logMark = ''; accSig = '';
+    curName = n; job = null; timeline = ''; logMark = ''; accSig = ''; assetFor = '';
     flushForm(); if (window.DocTpl) window.DocTpl.reset();
     renderHead();      // ringan: judul dan status saja, supaya animasi geser langsung mulai
     showPage(page);
