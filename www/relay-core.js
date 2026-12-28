@@ -172,6 +172,19 @@
   // Lebih dari MANY_GLB file .glb / .vrm (karakter, kota, latar, apa pun): kirim satu per satu, berapa pun ukurannya.
   const MANY_GLB = 2;
   const manyGlb = (names) => names.filter((n) => /\.(glb|vrm)(\.info\.txt)?$/i.test(String(n))).length > MANY_GLB;
+  // Total lampiran per chat paling besar segini (claude.ai menolak di atas 30 MB; disisakan sedikit jarak).
+  const UPLOAD_LIMIT_BYTES = 29 * 1000 * 1000;
+  // Kelompokkan berurutan supaya total tiap kelompok <= room. File yang sendirian melebihi room jadi kelompok sendiri.
+  function packBySize(items, room) {
+    const out = [];
+    let cur = [], used = 0;
+    for (const it of items) {
+      if (cur.length && used + it.size > room) { out.push(cur); cur = []; used = 0; }
+      cur.push(it); used += it.size;
+    }
+    if (cur.length) out.push(cur);
+    return out;
+  }
   // items = [{ name, size }] -> [[item], [item], ...]. Satu model per tahap; narator lebih dulu, sisanya menurut nama.
   function assetBatches(items) {
     const rank = (x) => (/narr?at[oe]r/i.test(String(x.name)) ? 0 : 1);
@@ -1511,7 +1524,7 @@
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
-    buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, manyGlb, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
+    buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, UPLOAD_LIMIT_BYTES, packBySize, manyGlb, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RelayCore = api;
