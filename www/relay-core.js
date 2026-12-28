@@ -558,7 +558,7 @@
   const SHIRO_SCAN_TEXT = [
     'Kerjakan HANYA tahap skill ini menurut tabel checkpoint.py: `scan`.',
     'Model pemilik proyek sudah ada di public/model/ (file asli, versi ringan, atau *.info.txt). Jalankan `python3 scripts/scan_model.py <proyek>` (di folder skill shirovideo). Skrip ini memindai model APA PUN tanpa nama model yang tertanam, lalu menulis public/model/rig.json dan plan/scan/<file>.md.',
-    'Baca plan/scan/*.md. Baris `CHECK` atau `PERINGATAN` = jangan menebak: perbaiki satu tulang dengan `scan_model.py <proyek> --set <file> core.<peran>=<NamaTulang>`, atau tulis terus terang di plan/aset.md bahwa rig tidak bisa dipetakan. Mode wajah `none` dicatat apa adanya. Bone yang kosong diisi otomatis dari template proporsi Dona yang diskalakan ke model itu (cadangan, dicatat di laporan); Dona tidak menggantikan model pemilik. Jangan mengubah rigMap.ts, faceRig.ts, donaRef.ts, atau mesin lain.',
+    'Baca plan/scan/*.md. Baris `CHECK` atau `PERINGATAN` = jangan menebak: perbaiki satu tulang dengan `scan_model.py <proyek> --set <file> core.<peran>=<NamaTulang>`, atau tulis terus terang di plan/aset.md bahwa rig tidak bisa dipetakan. Wajah (skill v2.26/v2.31): mode `bones` / `morph` dipakai langsung. Mode `none` pada file yang masih punya geometri: jalankan `python3 scripts/tambah_wajah.py <model.glb>`, pasang hasil `_wajah.glb` ke slot bernama sama, scan ulang, buka foto ekspresinya, dan sertakan foto itu di zip tahap; bila gagal, pakai mulut 2D (dipasang otomatis oleh scan_model.py, periksa plan/scan/<file>.mulut.png). Versi rangka dari aplikasi (asset.extras.claudexRig) tidak punya geometri: jangan jalankan tambah_wajah.py, catat di plan/aset.md dan blok `state` bahwa kedip dan mulut belum ditambahkan. Bone yang kosong diisi otomatis dari template proporsi Dona yang diskalakan ke model itu (cadangan, dicatat di laporan); Dona tidak menggantikan model pemilik. Jangan mengubah rigMap.ts, faceRig.ts, donaRef.ts, atau mesin lain.',
     'Salin ringkasan hasil scan (konvensi nama, keyakinan, mode wajah, telinga/ekor/rambut ada atau tidak, peringatan) ke plan/aset.md. Tanpa model berrangka: `checkpoint.py done <proyek> scan --skip`.',
     'Setelah `scan` [x] langsung buat zip tahap sesuai ATURAN TAHAP (sertakan public/model/rig.json dan plan/scan/), lalu BERHENTI.',
   ].join(' ');
@@ -597,8 +597,9 @@
         instructions: [
           `Kerjakan HANYA tahap skill ini menurut tabel checkpoint.py, berurutan, satu per satu: ${ids}.`,
           'Id yang sudah [x] dilewati. Id yang tidak ada di tabel (mis. jalur A) diabaikan. Jangan mengerjakan tahap skill lain: chat lain mengerjakan tahap berikutnya.',
+          g.pre ? 'Sebelum menyetel pose atau kamera, jalankan `python3 scripts/facing.py <proyek>` dan `python3 scripts/theme.py <proyek>` (SKILL.md "Wajib setiap video"); baris `CHECK` jangan ditebak.' : '',
           g.pre ? 'Tahap `sync`: kalau narration.srt asli sudah ada di public/, jangan pakai `--preview` (menimpa srt asli).' : '',
-          g.ids.some((x) => /^kode-/.test(x)) ? 'Sebelum menulis kode, baca references/anti-kaku.md (bust bergantian, dunia piksel bergerak, TalkShot / PixelWorld).' : '',
+          g.ids.some((x) => /^kode-/.test(x)) ? 'Sebelum menulis kode, baca references/anti-kaku.md (bust bergantian, dunia piksel bergerak, TalkShot / PixelWorld), references/gaya-video.md (termasuk "Cara memakai di kode"), references/background.md, dan bagian SKILL.md "Wajah berkedip dan berekspresi". Karakter yang bicara wajib ada di frame. Kalau public/env/latar.json ada, shot percakapan memakai <LatarSet /> (references/latar.md), bukan StreetSet / TalkSet.' : '',
           g.pre ? 'Lebih dulu, tahap `prompt` dan `naskah` yang masih [ ] ditandai `checkpoint.py done <proyek> <id> --skip` (tanpa menulis apa pun).' : '',
           g.last ? 'Ini tahap terakhir: jalankan `check_cues.py` dan `check_motion.py` (keduanya harus OK), pastikan KEBUTUHAN_ASET ada, lalu kemas zip final sesuai ATURAN TAHAP.' : 'Setelah semua id di atas [x] (atau tidak ada pekerjaan), langsung buat zip tahap sesuai ATURAN TAHAP, lalu BERHENTI.',
           'Baca hanya bagian SKILL.md yang dipakai. Ubah file template dengan str_replace pada bagian topik saja, jangan tulis ulang penuh. Jangan membaca references/examples/naskah_* atau prompt_* utuh.',
@@ -1369,7 +1370,11 @@
     other: ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'ttf', 'otf'],
   };
   const ASSET_RE = /[\w\-.()\/\\]+\.(glb|gltf|vrm|pmx|fbx|bvh|mp3|wav|ogg|m4a|srt|vtt|png|jpe?g|webp|mp4|ttf|otf)\b/gi;
+  // Latar tempat (skill shirovideo v2.27): latar1.glb = model lingkungan, latar1_lihat*.png = screenshot bagian yang jadi latar
+  const LATAR_RE = /(^|\/)latar\d*(_lihat\d*)?\.(glb|png|jpe?g|webp)(\.info\.txt)?$/i;
+  const latarText = (files, note) => '\nLATAR TEMPAT dari pemilik proyek: ' + files.join(', ') + '. Salin ke public/env/ dengan nama yang sama, lalu ikuti references/latar.md skill shirovideo (scripts/latar.py): screenshot menunjukkan bagian yang harus jadi latar. File latar .glb dikirim UTUH (bukan versi rangka). Ini mengalahkan batasan "tahap ini HANYA" dan "jangan mengubah hal lain" untuk urusan latar. Sertakan public/env/latar.json, plan/latar/, dan screenshot di zip tahap.' + (note ? '\nCatatan posisi latar: ' + String(note).slice(0, 600) : '');
   function assetGroup(file) {
+    if (LATAR_RE.test(String(file))) return 'latar';
     const ext = String(file).split('.').pop().toLowerCase();
     for (const k of Object.keys(ASSET_EXT)) if (ASSET_EXT[k].indexOf(ext) >= 0) return k;
     return 'other';
@@ -1378,7 +1383,7 @@
   // KEBUTUHAN_ASET adalah sumber utama (semua jenis file aset). README hanya menambah file model/animasi/suara yang disebut dalam kalimat
   // tentang kebutuhan / penempatan aset dan belum ada di zip. Tidak tergantung susunan baris: yang dicari nama file bertitik.
   function parseAssetNeeds(needsTxt, readmeTxt, zipNames) {
-    const res = { model: [], anim: [], audio: [], other: [] };
+    const res = { model: [], latar: [], anim: [], audio: [], other: [] };
     const seen = new Map();
     const inZip = new Set((zipNames || []).map((n) => baseName(n).toLowerCase()));
     const add = (file, desc, optional, fromReadme) => {
@@ -1490,7 +1495,7 @@
   }
 
   const api = {
-    renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
+    LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
