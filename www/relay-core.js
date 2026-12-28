@@ -172,8 +172,9 @@
   // Lebih dari MANY_GLB file .glb / .vrm (karakter, kota, latar, apa pun): kirim satu per satu, berapa pun ukurannya.
   const MANY_GLB = 2;
   const manyGlb = (names) => names.filter((n) => /\.(glb|vrm)(\.info\.txt)?$/i.test(String(n))).length > MANY_GLB;
-  // Total lampiran per chat paling besar segini (claude.ai menolak di atas 30 MB; disisakan sedikit jarak).
-  const UPLOAD_LIMIT_BYTES = 29 * 1000 * 1000;
+  // Total lampiran per chat paling besar segini. Batas resmi claude.ai 500 MB per file, maksimal 20 file per chat
+  // (tidak ada batas total yang tertulis); total dibatasi 500 MB supaya tiap file pasti di bawah batas per file.
+  const UPLOAD_LIMIT_BYTES = 500 * 1000 * 1000;
   // Kelompokkan berurutan supaya total tiap kelompok <= room. File yang sendirian melebihi room jadi kelompok sendiri.
   function packBySize(items, room) {
     const out = [];
@@ -1396,6 +1397,7 @@
   // Latar tempat (skill shirovideo v2.27): latar1.glb = model lingkungan, latar1_lihat*.png = screenshot bagian yang jadi latar
   const LATAR_RE = /(^|\/)latar\d*(_lihat\d*)?\.(glb|png|jpe?g|webp)(\.info\.txt)?$/i;
   const latarText = (files, note) => '\nLATAR TEMPAT dari pemilik proyek: ' + files.join(', ') + '. Salin ke public/env/ dengan nama yang sama, lalu ikuti references/latar.md skill shirovideo (scripts/latar.py): screenshot menunjukkan bagian yang harus jadi latar. File latar .glb dikirim UTUH (bukan versi rangka). Ini mengalahkan batasan "tahap ini HANYA" dan "jangan mengubah hal lain" untuk urusan latar. Sertakan public/env/latar.json, plan/latar/, dan screenshot di zip tahap.' + (note ? '\nCatatan posisi latar: ' + String(note).slice(0, 600) : '');
+  const LATAR_PAKAI_NOTE = 'LATAR MILIK PEMILIK: proyek ini punya model latar di public/env/. Bila public/env/latar.json sudah ada, shot percakapan memakai <LatarSet /> (src/StreetSet.tsx), bukan StreetSet / TalkSet. GLB latar yang tidak ikut zip jangan diminta ulang: aplikasi menaruhnya saat Ekstrak.';
   function assetGroup(file) {
     if (LATAR_RE.test(String(file))) return 'latar';
     const ext = String(file).split('.').pop().toLowerCase();
@@ -1524,7 +1526,7 @@
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
     timerTick, timerView, fmtDur, timeLines,
     safePath, safeName, extractBlocks, extractFiles, extractState, parsePlan, applySplit, buildPlanPrompt, buildSplitPrompt, buildStepPrompt,
-    buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, UPLOAD_LIMIT_BYTES, packBySize, manyGlb, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
+    buildProgress, finalDocRe, slimZip, assetBatches, assetBatchStep, addAssetBatches, ASSET_BATCH_BYTES, UPLOAD_LIMIT_BYTES, LATAR_PAKAI_NOTE, packBySize, manyGlb, MODEL_FILE_RE, MODEL_BIN_RE, MODEL_SKIP_NOTE, pickAccount, measure, budgetHint, shouldStopStage, retryHint, STAGE_TRIES, isFormatBrief, hasTambahan, stageName, clampSteps, MODEL_RULES, MAX_STEPS, MAX_ATTACH,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RelayCore = api;
