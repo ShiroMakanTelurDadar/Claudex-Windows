@@ -381,6 +381,78 @@
     return out;
   }
 
+  // ---------- Total lampiran per chat maksimal RC.UPLOAD_LIMIT_BYTES ----------
+  async function sizeOfAll(paths) {
+    let n = 0;
+    for (const p of paths) {
+      const i = p.lastIndexOf('/');
+      const hit = (await fs.list(p.slice(0, i))).find((f) => f.path === p.slice(i + 1));
+      n += (hit && hit.size) || 0;
+    }
+    return n;
+  }
+  // Satu file yang sendirian tidak muat: GLB / VRM diringankan, selain itu (atau tetap tidak muat) kirim ringkasan teks.
+  // File asli tetap di komputer (job.assets) dan dipasang saat Ekstrak.
+  async function shrinkAsset(job, rel, room) {
+    const file = rel.split('/').pop();
+    const u8 = await readBytes(jp(job.name, rel));
+    const model = /\.(glb|vrm)$/i.test(file);
+    if (model) {
+      try {
+        const r = await window.AsetLite.lighten(u8, window.AsetLite.canvasEncode, room);
+        if (r.data.length <= room) {
+          await writeBytes(jp(job.name, 'State/unggah/kecil/' + file), r.data);
+          keepOriginal(job, rel);
+          return 'State/unggah/kecil/' + file;
+        }
+      } catch (e) { await logEv(job.name, 'ringan-gagal', { file, msg: String((e && e.message) || e).slice(0, 120) }); }
+    }
+    const out = `State/unggah/kecil/${file}.info.txt`;
+    await fs.write(jp(job.name, out), window.AsetLite.summary(file, u8.length, model ? u8 : null));
+    keepOriginal(job, rel);
+    return out;
+  }
+  // null = lampiran dipakai apa adanya; 'split' = tahap dipecah, ulangi putaran; array = lampiran pengganti
+  async function fitUploads(job, cur, uploads) {
+    const step = cur.step;
+    if (!Array.isArray(step.assetPaths) || !step.assetPaths.length) return null;
+    const LIMIT = RC.UPLOAD_LIMIT_BYTES;
+    if (await sizeOfAll(uploads) <= LIMIT) return null;
+    job.assetSplit = true;   // zip tahap sebelumnya dikirim tanpa file model
+    let up = await attachmentsFor(job, cur);
+    const total = await sizeOfAll(up);
+    if (total <= LIMIT) return up;
+    const items = [];
+    for (const rel of step.assetPaths) items.push({ rel, size: await sizeOfAll(await rigUploads(job, [jp(job.name, rel)])) });
+    const room = LIMIT - (total - items.reduce((s, x) => s + x.size, 0));   // sisa setelah zip tahap sebelumnya
+    if (room <= 0) { await logEv(job.name, 'lampiran-besar', { tag: step.id, totalMB: sizeMB(total) }); return null; }
+    for (const it of items) {
+      if (it.size <= room) continue;
+      it.rel = await shrinkAsset(job, it.rel, room);
+      it.size = await sizeOfAll([jp(job.name, it.rel)]);
+    }
+    const groups = RC.packBySize(items, room);
+    const parts = groups.map((group, k) => {
+      const part = Object.assign({}, step, { assetPaths: group.map((x) => x.rel) });
+      if (groups.length > 1) {
+        part.instructions += `\nLAMPIRAN DIBAGI (kiriman ${k + 1} dari ${groups.length}) karena batas unggah. Chat ini hanya melampirkan: ${group.map((x) => x.rel.split('/').pop()).join(', ')} (dan zip). Pasang itu saja; file lain di daftar datang di kiriman lain: jangan diminta, jangan dikarang, jangan timpa hasil kiriman sebelumnya.`;
+        part.title = `${step.title} (${k + 1}/${groups.length})`;
+        if (k) delete part.id;
+      }
+      return part;
+    });
+    const all = job.plan.steps.slice(0, cur.index).concat(parts, job.plan.steps.slice(cur.index + 1));
+    const next = RC.renumber(all);
+    const state = {};
+    all.forEach((s, i) => { state[next[i].id] = (s.id && job.steps[s.id]) || { status: 'pending', got: [] }; });
+    job.plan.steps = next; job.steps = state;
+    await saveJob(job);
+    await fs.write(jp(job.name, 'State/plan.json'), JSON.stringify(job.plan, null, 1));
+    await writeProgress(job);
+    await logEv(job.name, 'lampiran-bagi', { tag: step.id, totalMB: sizeMB(total), kiriman: groups.length });
+    return groups.length > 1 ? 'split' : attachmentsFor(job, { kind: 'step', step: next[cur.index], index: cur.index });
+  }
+
   async function attachmentsFor(job, cur) {
     return rigUploads(job, await rawAttachmentsFor(job, cur));
   }
@@ -713,6 +785,13 @@
         job.steps[prev.id] = { status: 'pending', got: [] };
         await logEv(name, 'zip-missing', { zip: prev.zip });
         continue;
+      }
+      if (cur.kind === 'step') {
+        try {
+          const fit = await fitUploads(job, cur, uploads);
+          if (fit === 'split') continue;
+          if (fit) { uploads = fit; cur = curStep(job); }
+        } catch (e) { await logEv(name, 'lampiran-bagi-gagal', { msg: String((e && e.message) || e).slice(0, 160) }); }
       }
       job.lastAccount = a.name; job.status = 'running'; job.current = tag;
       await saveJob(job);
