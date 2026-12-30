@@ -79,19 +79,23 @@
     let loadErr = '';
     let attached = [];        // [{path, size, light}] isi <proyek>/Aset/ (tingkat atas saja); light = yang dikirim menggantikan file asli
     let busy = false;
+    let origNames = {};       // {nama simpan: nama asli} untuk model yang masuk lewat slot peran
+    const PERAN = `${name}/State/model_peran.json`;
 
     const root = el('div', { class: 'avf' });
     const body = el('div', { class: 'avbody' });
     const fileIn = el('input', { type: 'file', multiple: true, hidden: true });
     let pickKey = 'model';
+    let pickSlot = null;
     fileIn.addEventListener('change', async () => {
       const fl = Array.from(fileIn.files || []);
       fileIn.value = '';
-      if (fl.length) await addFiles(fl, pickKey);
+      if (fl.length) await addFiles(fl, pickKey, pickSlot);
     });
 
     async function refreshAttached() {
       const top = async (d) => { try { return (await R().fs.list(`${name}/${d}`)).filter((f) => f.path.indexOf('/') < 0); } catch (_) { return []; } };
+      try { origNames = JSON.parse(await R().fs.read(PERAN)) || {}; } catch (_) { origNames = {}; }
       const light = await top('AsetRingan');
       attached = (await top('Aset')).map((f) => ({ path: f.path, size: f.size || 0, light: light.find((l) => l.path === f.path || l.path === f.path + '.info.txt') || null }));
       paint();
@@ -118,12 +122,21 @@
       return true;
     }
 
-    async function addFiles(files, key) {
+    const slots = () => RC.modelSlots(info && info.groups ? info.groups.model : []);
+    const stem = (n) => String(n).replace(/\.[^.]+$/, '').toLowerCase();
+    const inSlot = (slot) => attached.filter((a) => RC.assetGroup(a.path) === 'model' && stem(a.path) === stem(slot.file));
+
+    async function addFiles(files, key, slot) {
       for (let f of files) {
         if (key === 'latar') {
           const n = latarName(f.name, attached.map((a) => a.path));
           if (!n) { toast(`"${f.name}": latar hanya menerima .glb atau gambar.`, 5000); continue; }
           f = new File([f], n);
+        }
+        const orig = f.name;
+        if (slot) {
+          if (!/^(glb|gltf|vrm|pmx)$/.test(extOf(f.name))) { toast(`"${f.name}": slot ${slot.label} hanya menerima .glb, .gltf, .vrm, atau .pmx.`, 5000); continue; }
+          f = new File([f], RC.slotFileName(slot, f.name));
         }
         const ext = extOf(f.name);
         if (!/^(glb|gltf|vrm|pmx|fbx|bvh|mp3|wav|ogg|m4a|srt|vtt|png|jpe?g|webp|mp4|ttf|otf)$/.test(ext)) { toast(`"${f.name}": jenis file tidak dikenal untuk aset video.`, 5000); continue; }
@@ -137,6 +150,12 @@
           await dropLight(safe);
           if (big && !(await makeLight(safe, f, u8))) continue;
           await writeBytes(`${name}/Aset/${safe}`, u8);
+          if (slot) {
+            // Satu slot satu model: file lama dengan ekstensi lain dibuang
+            for (const a of inSlot(slot)) if (a.path !== safe) { try { await R().fs.del(`${name}/Aset/${a.path}`); } catch (_) {} await dropLight(a.path); }
+            origNames[safe] = orig;
+            await R().fs.write(PERAN, JSON.stringify(origNames));
+          }
         } catch (e) { toast(`Gagal menyimpan "${f.name}": ${(e && e.message) || e}`, 6000); continue; }
         await refreshAttached();
       }
@@ -183,34 +202,50 @@
       } catch (e) { toast('Gagal membuka file: ' + ((e && e.message) || e), 6000); }
     }
 
-    const has = (file) => attached.some((a) => a.path.toLowerCase() === file.toLowerCase());
+    // Model cocok menurut nama tanpa ekstensi (slot boleh diisi .vrm walau daftar menulis .glb)
+    const has = (file) => attached.some((a) => a.path.toLowerCase() === file.toLowerCase() ||
+      (RC.assetGroup(file) === 'model' && RC.assetGroup(a.path) === 'model' && stem(a.path) === stem(file)));
 
-    // Model 3D: peran sebagai judul, lalu bentuk yang harus disiapkan, lalu nama file
-    const modelText = (it) => el('div', { class: 'avtxt' },
-      el('div', { class: 'avrole', text: `${it.role}${it.optional ? ' (opsional)' : ''}` }),
-      it.shape ? el('div', { class: 'avshape', text: `Bentuk: ${it.shape}` }) : null,
-      el('div', { class: 'avfile', text: `[${it.file}]${it.scene ? ' muncul di ' + it.scene : ''}` }));
+    const chip = (a) => el('div', { class: 'avchip' },
+      el('span', { class: 'avcn', text: a.path, title: origNames[a.path] || a.path }),
+      el('span', { class: 'avcs', text: (a.size ? fmtSize(a.size) : '') + (a.light ? (/\.info\.txt$/.test(a.light.path) ? ' · ringkasan saja' : ` · dikirim ${fmtSize(a.light.size || 0)}`) : '') }),
+      el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': `Hapus ${a.path}`, onclick: () => removeFile(a.path) }));
+
+    function slotNode(slot) {
+      const mine = inSlot(slot), it = slot.item;
+      const pick = () => { pickKey = 'model'; pickSlot = slot; fileIn.accept = '.glb,.gltf,.vrm,.pmx'; fileIn.click(); };
+      return el('div', { class: 'avslot' },
+        el('div', { class: `avslothead${mine.length ? ' ok' : ''}` },
+          el('div', { class: 'avtxt' },
+            el('div', { class: 'avrole', text: `${mine.length ? '✓ ' : ''}${slot.label}${it && !it.optional ? '' : ' (opsional)'}` }),
+            it && it.role !== slot.label ? el('div', { class: 'avshape', text: it.role }) : null,
+            it && it.shape ? el('div', { class: 'avshape', text: `Bentuk: ${it.shape}` }) : null,
+            el('div', { class: 'avfile', text: `[${slot.file}]${it && it.scene ? ' muncul di ' + it.scene : ''}` })),
+          el('button', { type: 'button', class: 'avplus', text: '+', title: `Pilih model ${slot.label}`, 'aria-label': `Pilih model ${slot.label}`, onclick: pick })),
+        ...mine.map(chip));
+    }
 
     function sectionNode(sec) {
       const items = info && info.groups ? info.groups[sec.key] : [];
       const mine = attached.filter((a) => RC.assetGroup(a.path) === sec.key);
       if (sec.optionalSection && !items.length && !mine.length) return null;
+      if (sec.key === 'model') {
+        const all = slots();
+        const loose = mine.filter((x) => !all.some((s) => inSlot(s).includes(x)));
+        return el('div', { class: 'avsec' }, el('div', { class: 'avhead' }, el('div', { class: 'avh2', text: sec.title })),
+          el('div', { class: 'avbox' }, el('div', { class: 'avl', text: info ? 'Pilih file sesuai peran. Nama file disesuaikan otomatis.' : 'Membaca zip proyek...' }),
+            ...(info ? all.map(slotNode) : []), ...loose.map(chip)));
+      }
       const need = sec.key === 'latar' && !items.length ? null : items.length
         ? el('div', { class: 'avneed' }, ...items.map((it) => el('div', { class: `avline${has(it.file) ? ' ok' : ''}` },
           el('span', { class: 'avmark', text: has(it.file) ? '✓' : '•' }),
-          sec.key === 'model' ? modelText(it)
-            : el('span', { class: 'avtxt', text: `${it.desc ? tidyDesc(it.desc) + ' ' : ''}[${it.file}]${it.optional ? ' (opsional)' : ''}` }))))
+          el('span', { class: 'avtxt', text: `${it.desc ? tidyDesc(it.desc) + ' ' : ''}[${it.file}]${it.optional ? ' (opsional)' : ''}` }))))
         : el('div', { class: 'avnone', text: info ? 'Tidak ada daftar untuk bagian ini.' : 'Membaca zip proyek...' });
-      const chips = mine.length
-        ? el('div', { class: 'avfiles' }, ...mine.map((a) => el('div', { class: 'avchip' },
-          el('span', { class: 'avcn', text: a.path, title: a.path }),
-          el('span', { class: 'avcs', text: (a.size ? fmtSize(a.size) : '') + (a.light ? (/\.info\.txt$/.test(a.light.path) ? ' · ringkasan saja' : ` · dikirim ${fmtSize(a.light.size || 0)}`) : '') }),
-          el('button', { type: 'button', class: 'cfbtn', text: '✕', 'aria-label': `Hapus ${a.path}`, onclick: () => removeFile(a.path) }))))
-        : null;
+      const chips = mine.length ? el('div', { class: 'avfiles' }, ...mine.map(chip)) : null;
       // Tombol + di samping judul bagian (kecil, tidak memakan baris sendiri)
       const pick = () => {
         if (sec.key === 'audio' && canPickNarasi()) { pickNarasi(); return; }
-        pickKey = sec.key; fileIn.accept = sec.accept; fileIn.click();
+        pickKey = sec.key; pickSlot = null; fileIn.accept = sec.accept; fileIn.click();
       };
       const head = el('div', { class: 'avhead' },
         el('div', { class: 'avh2', text: sec.title }),
@@ -265,9 +300,11 @@
       if (!R() || !R().addAssetStep) { toast('Fitur ini butuh aplikasi versi terbaru.'); return false; }
       await refreshAttached();
       if (!attached.length) { toast('Tambahkan file aset dulu lewat tombol +.', 5000); return false; }
+      const roles = [];
+      for (const s of slots()) for (const x of inSlot(s)) roles.push({ file: x.path, label: s.item && s.item.role !== s.label ? `${s.label}: ${s.item.role}` : s.label, target: s.item ? s.item.file : '', orig: origNames[x.path] || x.path });
       busy = true;
       try {
-        const ok = await R()[ctx.gate ? 'addGateAssets' : 'addAssetStep'](name, { files: attached.map((a) => a.path), missing: missing(), note: note || '' });
+        const ok = await R()[ctx.gate ? 'addGateAssets' : 'addAssetStep'](name, { files: attached.map((a) => a.path), missing: missing(), note: note || '', roles });
         return !!ok;
       } catch (e) { toast('Gagal mengirim aset: ' + ((e && e.message) || e), 7000); return false; }
       finally { busy = false; }
