@@ -218,6 +218,7 @@
   function uploadBegin(stage) {
     if (UP) return;
     UP = { t0: Date.now(), stage, n: 0 };
+    upErrSeen = '';
     send({ type: 'upload', on: true });
     logUp('unggah-mulai', { tahap: stage });
     UP.timer = setInterval(() => {
@@ -251,7 +252,8 @@
   // Peringatan "Use caution before running this prompt" hanya dicatat: isi kolom chat ditulis aplikasi sendiri, jadi pengiriman diteruskan.
   const NOTICE_SEL = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [data-sonner-toast], [class*="toast" i]';
   const CAUTION_RE = /^use caution before running this prompt/i;
-  const UPLOAD_ERR_RE = /upload(ing)? (has )?failed|failed to upload|could ?n[o'’]t upload|unable to upload|too many files|maximum (number of )?(files|attachments)|gagal (meng)?unggah/i;
+  const UPLOAD_ERR_RE = /upload(ing)? (has )?failed|failed to upload|could ?n[o'’]t upload|unable to upload|too many files|maximum (number of )?(files|attachments)|at most \d+ attachments|upload of .{1,120} (timed out|was interrupted)|files? can[’'`]?t be sent|gagal (meng)?unggah/i;
+  let upErrSeen = '';   // galat unggah terakhir: popup-nya langsung ditutup scanNotices, jadi teksnya disimpan
   const DISMISS_RE = /^(got it|close|dismiss|not now|maybe later|no thanks|mengerti|tutup|nanti saja|lain kali)$/i;
   const KEEP_RE = /delete|hapus|terms|privacy|consent|permission|allow|izin|ketentuan|privasi|setuju/i;
   const seenNotice = new Set();
@@ -266,6 +268,7 @@
       const t = txt(e).slice(0, 200);
       if (!t || UPLOAD_TEXT_RE.test(t)) continue;
       const dialog = /dialog$/.test(e.getAttribute('role') || '');
+      if (UPLOAD_ERR_RE.test(t)) upErrSeen = t;
       if (!seenNotice.has(t)) { seenNotice.add(t); logUp('notif', { jenis: CAUTION_RE.test(t) ? 'peringatan-prompt' : dialog ? 'dialog' : 'pesan', teks: t }); }
       if (!dialog || KEEP_RE.test(txt(e))) continue;
       const b = [...e.querySelectorAll('button')].find((x) => vis(x) && DISMISS_RE.test(labelOf(x)));
@@ -1077,6 +1080,9 @@
         // Pesan terkirim tetapi lampiran masih diunggah ("Uploading 8s"): semua hitungan diam / gagal ditunda
         if (isUploading() && !limitText() && !isLoggedOut()) {
           uploadBegin('sesudah-kirim');
+          // Chat belum terbentuk dan claude.ai sudah melaporkan galat unggah: jangan menunggu sampai batas macet
+          const gagal = /^\/chat\//.test(location.pathname) ? '' : (upErrSeen || uploadError());
+          if (gagal) { logUp('unggah-macet', { tahap: 'sesudah-kirim', batas: 'galat', galat: gagal.slice(0, 160) }); uploadEnd('galat unggah'); return { outcome: 'fail', text: 'why:upload-stalled ' + where() }; }
           if (Date.now() - UP.t0 > upStallMs()) { logUp('unggah-macet', { tahap: 'sesudah-kirim', batas: upStallTxt(), sinyal: upSignals() }); uploadEnd('macet lebih dari ' + upStallTxt()); return { outcome: 'fail', text: 'why:upload-stalled ' + where() }; }
           phase('unggah:menunggu');
           started = lastChange = Date.now();
