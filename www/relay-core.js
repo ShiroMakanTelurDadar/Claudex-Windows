@@ -149,7 +149,7 @@
     }].concat(steps));
   }
   // Disisipkan tepat setelah tahap jeda kalau pemilik proyek mengirim aset
-  function installStep(files, missing, note) {
+  function installStep(files, missing, note, roles) {
     const list = files.map((f) => '- ' + f).join('\n');
     const miss = (missing || []).length ? '\nAset wajib yang belum dikirim (pakai placeholder, jangan dikarang): ' + missing.join(', ').slice(0, 300) + '.' : '';
     const nt = String(note || '').trim().slice(0, ASSET_NOTE_MAX);
@@ -160,6 +160,7 @@
         'Tahap ini HANYA memasang: taruh tiap file di public/ (model ke public/model/ sesuai peran: narrator1.glb, sidechar1.glb, objek1.glb, dst.), salin narration.mp3 dan narration.srt, sesuaikan timing dan subtitle dengan durasi mp3 dan isi srt. ' +
         'JANGAN memetakan tulang, mengubah rigMap.ts, atau memeriksa isi model di sini: tahap berikutnya, Scan model (scan_model.py), memindai SETIAP model secara umum dan menulis public/model/rig.json. Jangan membaca file biner utuh, jangan mencoba ulang berkali-kali. Satu chat pendek. ' +
         'WAJIB tulis aset_peta.json di akar proyek: {"nama file asli": "public/..."} untuk SETIAP aset (untuk *.info.txt pakai nama tanpa .info.txt). Model besar jangan dimasukkan ke zip.' +
+        roleText(roles, files) +
         (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
     };
   }
@@ -1498,6 +1499,46 @@
     if (!shape && animal) shape = 'binatang, berrig dengan animasi jalan';
     return { role, shape, scene };
   }
+  // Slot model di form: Narator, Sidechar 1-2, Objek 1-2 (bertambah kalau daftar aset meminta lebih). file = nama yang diminta proyek.
+  const OBJEK_RE = /\b(objek|benda|properti|prop|mobil|motor|kendaraan|hypercar|pesawat|kapal|gedung|bangunan|meja|kursi|statis)\b/i;
+  const stemOf = (n) => baseName(n).replace(/\.info\.txt$/i, '').replace(/\.[^.]+$/, '').toLowerCase();
+  function modelSlots(items) {
+    const slots = [['narator', 'Narator', 'narrator1'], ['sidechar1', 'Sidechar 1', 'sidechar1'], ['sidechar2', 'Sidechar 2', 'sidechar2'], ['objek1', 'Objek 1', 'objek1'], ['objek2', 'Objek 2', 'objek2']]
+      .map(([key, label, stem]) => ({ key, label, file: stem + '.glb', item: null }));
+    const put = (key, label, it) => {
+      let s = slots.find((x) => x.key === key);
+      if (!s) slots.push(s = { key, label, file: '', item: null });
+      s.file = it.file; s.item = it;
+    };
+    const rest = [];
+    let nar = 0;
+    for (const it of items || []) {
+      const stem = stemOf(it.file);
+      const m = /^(sidechar|objek)_?(\d+)$/.exec(stem);
+      if (/^narr?ator/.test(stem) || /^narator\b/i.test(it.role || '')) { nar++; put(nar === 1 ? 'narator' : 'narator' + nar, nar === 1 ? 'Narator' : 'Narator ' + nar, it); }
+      else if (m) put(m[1] + m[2], (m[1] === 'objek' ? 'Objek ' : 'Sidechar ') + m[2], it);
+      else rest.push(it);
+    }
+    for (const it of rest) {
+      const kind = OBJEK_RE.test(`${it.role || ''} ${it.shape || ''} ${stemOf(it.file)}`) ? 'objek' : 'sidechar';
+      let n = 1;
+      while (slots.some((s) => s.key === kind + n && s.item)) n++;
+      put(kind + n, (kind === 'objek' ? 'Objek ' : 'Sidechar ') + n, it);
+    }
+    return slots;
+  }
+  // Nama simpan file yang masuk ke sebuah slot: nama yang diminta proyek, ekstensi mengikuti file asli
+  const slotFileName = (slot, orig) => baseName(slot.file).replace(/\.[^.]+$/, '') + '.' + String(orig).split('.').pop().toLowerCase();
+  // roles = [{file, label, target, orig}]; files = isi kiriman ini (hanya perannya yang disebut)
+  function roleText(roles, files) {
+    const have = new Set((files || []).map((f) => baseName(f).replace(/\.info\.txt$/i, '').toLowerCase()));
+    const list = (roles || []).filter((r) => have.has(r.file.toLowerCase()));
+    if (!list.length) return '';
+    return '\nPERAN MODEL (dipilih pemilik di form, nama file sudah disesuaikan aplikasi):\n' +
+      list.map((r) => `- ${r.file} = ${r.label}${r.orig && r.orig !== r.file ? ` (nama asli: ${r.orig})` : ''}${r.target && r.target !== r.file ? `; proyek meminta ${r.target}` : ''}`).join('\n') +
+      '\nPakai tiap model sesuai peran ini. Nama di zip video harus sama dengan nama yang diminta KEBUTUHAN_ASET / kode proyek: kalau berbeda, pasang dengan nama yang diminta dan catat di aset_peta.json {"nama file terlampir": "public/..."}.';
+  }
+
   // Cari isi teks yang dibutuhkan form dari zip hasil akhir: KEBUTUHAN_ASET, README, narasi. Tahan galat tiap entri.
   async function readAssetInfo(u8) {
     const ents = zipEntries(u8).filter((e) => !/\/$/.test(e.name));
@@ -1521,7 +1562,7 @@
   }
   // Tahap aset: tambahan di ujung rencana, melampirkan zip hasil akhir + file aset dari pemilik proyek.
   const ASSET_NOTE_MAX = 600;
-  function assetStep(index, files, missing, note, n) {
+  function assetStep(index, files, missing, note, n, roles) {
     const list = files.map((f) => '- ' + f).join('\n');
     const miss = (missing || []).length ? '\nAset wajib yang belum dikirim (pakai placeholder yang sudah ada, jangan dikarang): ' + missing.join(', ') + '.' : '';
     const nt = String(note || '').trim().slice(0, ASSET_NOTE_MAX);
@@ -1531,6 +1572,7 @@
       instructions: `PASANG ASET dari pemilik proyek. Selain zip hasil akhir, chat ini melampirkan file aset berikut (nama file asli, jangan diganti):\n${list}${miss}\n` +
         'Pasang tiap file ke lokasi yang dibaca proyek sesuai KEBUTUHAN_ASET dan README di dalam zip (public/models, public/animations, public/audio, dst.). Gunakan skrip skill bila ada (mis. pasang_aset / build_project.py). ' +
         'Perbarui daftar KEBUTUHAN_ASET (aset yang sudah terpasang dicentang; yang masih kurang tetap ditulis) dan sinkronkan timing / subtitle bila narasi atau srt baru terpasang. Jangan mengubah hal lain.' +
+        roleText(roles, files) +
         (nt ? `\nCatatan pemilik proyek: ${nt}` : ''),
       zip: stageName(index),
       revision: true,
@@ -1539,7 +1581,7 @@
   }
 
   const api = {
-    ILLUS_RE, ILLUS_MIN_VIDEO, isIllusStep, illusVideos, illusText, LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
+    ILLUS_RE, ILLUS_MIN_VIDEO, isIllusStep, illusVideos, illusText, LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, modelSlots, slotFileName, roleText, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
