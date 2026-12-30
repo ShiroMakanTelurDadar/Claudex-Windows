@@ -245,6 +245,50 @@
     return quiet >= 2;
   }
 
+  // ---------- Pemberitahuan / popup di halaman chat ----------
+  // Semua banner, toast, dan dialog yang muncul dicatat ke log ('notif'). Yang ditutup otomatis HANYA popup informasi (tombol "Got it",
+  // "Not now", dan sejenisnya). Persetujuan, izin, hapus, dan upgrade tidak pernah diklik.
+  // Peringatan "Use caution before running this prompt" hanya dicatat: isi kolom chat ditulis aplikasi sendiri, jadi pengiriman diteruskan.
+  const NOTICE_SEL = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [data-sonner-toast], [class*="toast" i]';
+  const CAUTION_RE = /^use caution before running this prompt/i;
+  const UPLOAD_ERR_RE = /upload(ing)? (has )?failed|failed to upload|could ?n[o'’]t upload|unable to upload|too many files|maximum (number of )?(files|attachments)|gagal (meng)?unggah/i;
+  const DISMISS_RE = /^(got it|close|dismiss|not now|maybe later|no thanks|mengerti|tutup|nanti saja|lain kali)$/i;
+  const KEEP_RE = /delete|hapus|terms|privacy|consent|permission|allow|izin|ketentuan|privasi|setuju/i;
+  const seenNotice = new Set();
+  function notices() {
+    const out = [...document.querySelectorAll(NOTICE_SEL)];
+    for (const e of document.querySelectorAll('div, p, span')) if (e.childElementCount <= 2 && CAUTION_RE.test((e.textContent || '').trim())) out.push(e);
+    return out.filter((e) => vis(e) && !e.closest(UPLOAD_SKIP));
+  }
+  const uploadError = () => notices().map(txt).find((t) => t.length < 300 && UPLOAD_ERR_RE.test(t)) || '';
+  function scanNotices() {
+    for (const e of notices()) {
+      const t = txt(e).slice(0, 200);
+      if (!t || UPLOAD_TEXT_RE.test(t)) continue;
+      const dialog = /dialog$/.test(e.getAttribute('role') || '');
+      if (!seenNotice.has(t)) { seenNotice.add(t); logUp('notif', { jenis: CAUTION_RE.test(t) ? 'peringatan-prompt' : dialog ? 'dialog' : 'pesan', teks: t }); }
+      if (!dialog || KEEP_RE.test(txt(e))) continue;
+      const b = [...e.querySelectorAll('button')].find((x) => vis(x) && DISMISS_RE.test(labelOf(x)));
+      if (b) { click(b); logUp('notif-ditutup', { teks: t.slice(0, 80), tombol: labelOf(b) }); }
+    }
+  }
+  // claude.ai menyimpan draf: lampiran dari percobaan yang gagal muncul lagi di chat baru dan menumpuk. Buang dulu sebelum memasang.
+  async function clearDraftFiles() {
+    let n = 0;
+    for (let i = 0; i < 25; i++) {
+      let box = composer(), b = null;
+      for (let up = 0; box && up < 6 && !b; up++) {
+        box = box.parentElement;
+        if (!box || box === document.body || box.tagName === 'MAIN') break;
+        b = [...box.querySelectorAll('button')].find((x) => /^(remove|hapus)\b/i.test(x.getAttribute('aria-label') || ''));
+      }
+      if (!b) break;
+      click(b); n++;
+      await sleep(250);
+    }
+    if (n) logUp('draf-dibersihkan', { lampiran: n });
+  }
+
   // Isi kolom chat lalu kirim. Hasil: kode kegagalan ('' = terkirim).
   // hasAttach = ada lampiran yang baru dipasang: tombol kirim di claude.ai nonaktif sampai lampiran selesai diproses server,
   // jadi tombolnya ditunggu jauh lebih lama (bukan 3 detik) sebelum dianggap tidak ada.
@@ -727,6 +771,7 @@
   async function attachUploads(list, kind = 'getUpload') {
     const files = await readUploadFiles(list, kind);
     if (typeof files === 'string') return files;
+    if (await waitFor(composer, 60000, 300)) { await sleep(800); await clearDraftFiles(); }   // beri waktu draf lama dipulihkan
     return attachFiles(files);
   }
   // Pasang objek File ke chat (bergelombang). Dipakai attachUploads dan cadangan "teks panjang jadi lampiran" di typeAndSend.
@@ -798,7 +843,7 @@
     }
     if (!shown) return fileInput() ? 'upload-not-shown' : 'no-file-input';
     phase('unggah:gelombang-' + (Math.floor(bi / WAVE) + 1));
-    if (!(await waitFor(attachIdle, attLeft(Math.min(ATTACH_WAIT_MS, upStallMs())), 500))) { logUp('unggah-macet', { tahap: 'gelombang-' + (Math.floor(bi / WAVE) + 1), batas: upStallTxt(), sinyal: upSignals() }); return 'upload-stalled'; }   // gelombang ini selesai diunggah dulu; macet = gagal, aplikasi coba ulang di chat baru
+    if ((await waitFor(() => (uploadError() ? 'galat' : attachIdle()), attLeft(Math.min(ATTACH_WAIT_MS, upStallMs())), 500)) !== true) { logUp('unggah-macet', { tahap: 'gelombang-' + (Math.floor(bi / WAVE) + 1), batas: upStallTxt(), sinyal: upSignals(), galat: uploadError() }); return 'upload-stalled'; }   // gelombang ini selesai diunggah dulu; macet = gagal, aplikasi coba ulang di chat baru
     await sleep(hasImg ? 700 : 400);
       return '';
       })();
@@ -807,7 +852,7 @@
     const hasImg = hasImgAll;
     // Kartu lampiran tampil: beri waktu selesai mengunggah
     phase('unggah:tunggu-kartu');
-    if (!(await waitFor(attachIdle, attLeft(Math.min(ATTACH_WAIT_MS, upStallMs())), 500))) { logUp('unggah-macet', { tahap: 'akhir', batas: upStallTxt(), sinyal: upSignals() }); return 'upload-stalled'; }
+    if ((await waitFor(() => (uploadError() ? 'galat' : attachIdle()), attLeft(Math.min(ATTACH_WAIT_MS, upStallMs())), 500)) !== true) { logUp('unggah-macet', { tahap: 'akhir', batas: upStallTxt(), sinyal: upSignals(), galat: uploadError() }); return 'upload-stalled'; }
     await sleep(hasImg ? 700 : 300);   // gambar tampil sebagai thumbnail tanpa teks nama; tombol kirim yang menunggu lampiran selesai diurus typeAndSend
     return '';
   }
@@ -1658,6 +1703,7 @@
       } else if (mode === 'work') {
         phase('siap');
         lap('siap');
+        setInterval(scanNotices, 2000);
         let upErr = '';
         if (Array.isArray(help.uploads) && help.uploads.length) {
           uploadBegin('pasang lampiran');
