@@ -102,6 +102,8 @@ html[data-theme="lite"] .cpmsg.wait { animation: none; }
 
 /* Log proyek di bawah List akun */
 .cpanel .caccs { max-height: 26vh; }
+.rup { font: 10px/1.4 monospace; color: var(--muted); }
+.rupbar { width: 100%; height: 6px; accent-color: var(--sky); }
 .cplog { margin: 0; padding: 6px; max-height: 30vh; overflow: auto; font: 10px/1.4 monospace; white-space: pre-wrap; word-break: break-all; color: var(--muted); -webkit-user-select: text; user-select: text; }
 
 /* Daftar proyek (halaman sebelum chat proyek) */
