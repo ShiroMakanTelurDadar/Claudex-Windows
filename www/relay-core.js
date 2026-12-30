@@ -1527,6 +1527,20 @@
     }
     return slots;
   }
+  // Keluarga ekstensi: slot boleh diisi ekstensi lain sekeluarga (png/jpg), tetapi narration.mp3 dan narration.srt tetap dua slot
+  const FAMILIES = [['glb', 'gltf', 'vrm', 'pmx'], ['fbx', 'bvh'], ['mp3', 'wav', 'ogg', 'm4a'], ['srt', 'vtt'], ['png', 'jpg', 'jpeg', 'webp'], ['mp4'], ['ttf', 'otf']];
+  const familyOf = (n) => { const e = String(n).split('.').pop().toLowerCase(); return FAMILIES.find((f) => f.indexOf(e) >= 0) || [e]; };
+  const fitsSlot = (slot, name) => familyOf(slot.file) === familyOf(name) && stemOf(slot.file) === stemOf(name);
+  // Semua slot form = persis butir di daftar kebutuhan aset (kecuali latar, yang punya aturan nama sendiri)
+  function assetSlots(groups) {
+    const g = groups || {};
+    const models = modelSlots(g.model || []).filter((s) => s.item).map((s) => Object.assign(s, { group: 'model' }));
+    const rest = [];
+    for (const group of ['anim', 'audio', 'other']) for (const it of g[group] || []) {
+      rest.push({ key: group + ':' + it.file, label: String(it.desc || '').replace(/^\s*(animasi|audio|subtitle|suara|gambar|video|font)\s*[:\-]\s*/i, '').trim() || it.file, file: it.file, item: it, group });
+    }
+    return models.concat(rest);
+  }
   // Nama simpan file yang masuk ke sebuah slot: nama yang diminta proyek, ekstensi mengikuti file asli
   const slotFileName = (slot, orig) => baseName(slot.file).replace(/\.[^.]+$/, '') + '.' + String(orig).split('.').pop().toLowerCase();
   // roles = [{file, label, target, orig}]; files = isi kiriman ini (hanya perannya yang disebut)
@@ -1534,9 +1548,9 @@
     const have = new Set((files || []).map((f) => baseName(f).replace(/\.info\.txt$/i, '').toLowerCase()));
     const list = (roles || []).filter((r) => have.has(r.file.toLowerCase()));
     if (!list.length) return '';
-    return '\nPERAN MODEL (dipilih pemilik di form, nama file sudah disesuaikan aplikasi):\n' +
+    return '\nPERAN FILE (dipilih pemilik di form, nama file sudah disesuaikan aplikasi):\n' +
       list.map((r) => `- ${r.file} = ${r.label}${r.orig && r.orig !== r.file ? ` (nama asli: ${r.orig})` : ''}${r.target && r.target !== r.file ? `; proyek meminta ${r.target}` : ''}`).join('\n') +
-      '\nPakai tiap model sesuai peran ini. Nama di zip video harus sama dengan nama yang diminta KEBUTUHAN_ASET / kode proyek: kalau berbeda, pasang dengan nama yang diminta dan catat di aset_peta.json {"nama file terlampir": "public/..."}.';
+      '\nPakai tiap file sesuai peran ini. Nama di zip video harus sama dengan nama yang diminta KEBUTUHAN_ASET / kode proyek: kalau berbeda, pasang dengan nama yang diminta dan catat di aset_peta.json {"nama file terlampir": "public/..."}.';
   }
 
   // Cari isi teks yang dibutuhkan form dari zip hasil akhir: KEBUTUHAN_ASET, README, narasi. Tahan galat tiap entri.
@@ -1614,7 +1628,7 @@
 
   const api = {
     uploadSample, uploadRate, uploadNow, UPLOAD_SAMPLES_MAX,
-    ILLUS_RE, ILLUS_MIN_VIDEO, isIllusStep, illusVideos, illusText, LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, modelSlots, slotFileName, roleText, assetStep, assetGroup,
+    ILLUS_RE, ILLUS_MIN_VIDEO, isIllusStep, illusVideos, illusText, LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, modelSlots, assetSlots, fitsSlot, familyOf, slotFileName, roleText, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
