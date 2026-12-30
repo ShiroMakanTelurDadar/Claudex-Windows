@@ -52,6 +52,14 @@ Pasang skill versi sama (2.21) di semua akun.
 - Tahap kode membaca `gaya-video.md`, `background.md`, dan aturan ekspresi wajah.
 Pasang skill versi sama (2.33) di semua akun.
 
+## Persetujuan ilustrasi (Claudex vid, skill shirovideo v2.35)
+
+Setelah tahap **Ilustrasi**, proyek berhenti (status **Menunggu persetujuan ilustrasi**). Kolom chat menampilkan 3 atau 4 video beserta gambarnya, bisa langsung diputar.
+- **Setujui**: lanjut ke tahap berikutnya.
+- **Revisi**: tulis catatan dan/atau lampirkan gambar (keduanya boleh kosong), lalu ilustrasi dibuat ulang dan ditampilkan lagi.
+
+Bila video yang terkirim kurang dari 3, tahap diulang (maksimal 3x) dan tidak lanjut. Pasang skill versi sama (2.35) di semua akun. Uji: `node test/test_illus.js`.
+
 ## Render video (proyek Claudex vid)
 
 Proyek vid yang selesai menampilkan tombol **📂 Ekstrak** di panel Output. Tombol ini mengekstrak zip hasil akhir ke `Downloads\Claudex\<proyek>\<nama zip>` (folder baru tiap kali, tidak menimpa) lalu menawarkan **Buka folder**.
