@@ -56,6 +56,17 @@
   };
   const logEv = (name, ev, extra) => fs.write(jp(name, 'State/log.jsonl'), JSON.stringify(Object.assign({ t: Date.now(), ev }, extra || {})) + '\n', true).catch(() => {});
 
+  // Catatan lama unggah dari semua proyek, untuk perkiraan per MB
+  const UP_KEY = 'claudex_upload_stats';
+  const uploadSamples = () => { try { return JSON.parse(localStorage.getItem(UP_KEY)) || []; } catch (_) { return []; } };
+  async function recordUpload(name, since) {
+    try {
+      const rows = ((await fs.read(jp(name, 'State/log.jsonl'))) || '').split('\n').map((l) => { try { return JSON.parse(l); } catch (_) { return null; } }).filter((r) => r && r.t >= since);
+      const x = RC.uploadSample(rows);
+      if (x) localStorage.setItem(UP_KEY, JSON.stringify(uploadSamples().concat(x).slice(-RC.UPLOAD_SAMPLES_MAX)));
+    } catch (_) { /* statistik tidak boleh mengganggu proyek */ }
+  }
+
   // ---------- Notifikasi ----------
   const hashId = (s) => { let h = 7; for (const c of s) h = (h * 33 + c.charCodeAt(0)) | 0; return (Math.abs(h) % 2147000000) + 100; };
   const waiting = new Map();   // nama proyek -> jam (ms) akun pertama reset
@@ -875,6 +886,7 @@
       await logEv(name, 'send', cur.kind === 'step'
         ? { tag, tahap: `${cur.index + 1}/${job.plan.steps.length}`, judul: cur.step.title, chat: (job.sessions || 0) + 1, skill: isShiroStep(job, cur.step) ? `${(ckptOf(job, cur.step) || {}).done != null ? ckptOf(job, cur.step).done : (job.skillDone || 0)} selesai` : undefined, account: a.name, chars: prompt.length, attach: uploads.length }
         : { tag, account: a.name, chars: prompt.length, attach: uploads.length });
+      const upSince = Date.now();
       if (uploads.length) {
         const files = [];
         for (const u of uploads) {
@@ -898,6 +910,7 @@
         });
       } catch (e) { res = { state: 'fail', text: 'why:error ' + ((e && e.message) || e) }; }
       res.ms = Date.now() - t0;
+      if (uploads.length) await recordUpload(name, upSince);
       try {
         // Jeda di luar sesi halaman: lagMulai = dari perintah dikirim sampai halaman mulai, lagHasil = dari halaman selesai sampai hasil diterima JS (detik)
         const m = /t0=(\d+); t1=(\d+)/.exec(String(res.diag || ''));
@@ -1810,16 +1823,38 @@
     } catch (_) { toast('Gagal menyalin log.'); }
   }
 
+  // Bar unggah di jendela log: rata-rata detik per MB dari unggahan yang pernah berhasil, dan perkiraan untuk kiriman ini
+  const secText = (n) => (n >= 60 ? `${Math.floor(n / 60)}m ${Math.round(n % 60)}d` : `${Math.round(n)}d`);
+  async function paintUpload(name, box) {
+    let raw = '';
+    try { raw = (await fs.read(jp(name, 'State/log.jsonl'))) || ''; } catch (_) {}
+    const rows = raw.split('\n').map((l) => { try { return JSON.parse(l); } catch (_) { return null; } }).filter(Boolean);
+    const rate = RC.uploadRate(uploadSamples());
+    const cur = RC.uploadNow(rows, Date.now());
+    const est = rate && cur && cur.mb ? Math.max(1, Math.round(rate.perMb * cur.mb)) : 0;
+    const parts = [rate ? `Rata-rata ${rate.perMb.toFixed(1)} detik/MB (${rate.n} unggahan)` : 'Rata-rata unggah: belum ada data'];
+    if (cur && cur.mb) parts.push(`${cur.jalan ? 'Mengunggah' : 'Terakhir'} ${cur.mb.toFixed(1)} MB: ${secText(cur.detik)}${est ? ` / perkiraan ${secText(est)}` : ''}${cur.jalan && est && cur.detik > est ? ' (lebih lama dari biasanya)' : ''}`);
+    const bar = el('progress', { class: 'rupbar' });
+    bar.max = 1;
+    bar.value = cur && cur.jalan && est ? Math.min(0.99, cur.detik / est) : cur && !cur.jalan ? 1 : 0;
+    box.replaceChildren(el('div', { text: parts.join(' · ') }), bar);
+  }
+
   async function showLog(name) {
     const text = await buildLogText(name);
+    const up = el('div', { class: 'rup' });
+    await paintUpload(name, up);
     const m = modal(
       el('b', { text: `Log: ${name}` }),
+      up,
       el('pre', { class: 'rlog', text }),
       el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin log', onclick: () => copyLogText(name) }),
         el('button', { type: 'button', class: 'btn sm rb', text: 'Tutup', onclick: () => m.remove() }),
       ),
     );
+    // Segarkan bar selama jendela log terbuka
+    const tick = setInterval(() => { if (!up.isConnected) clearInterval(tick); else paintUpload(name, up); }, 1000);
   }
 
   // Form proyek baru: hanya judul dan akun. Brief ditulis nanti di kolom chat halaman proyek (halaman estafet), bukan di sini.
@@ -2047,7 +2082,7 @@
   }
 
   window.Relay = {
-    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, addGateAssets, approveIllus, reviseIllus, setLatar, collectManual, transferForm, settingsForm, testTransfer,
+    uploadSamples, runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, addGateAssets, approveIllus, reviseIllus, setLatar, collectManual, transferForm, settingsForm, testTransfer,
     // dipakai halaman estafet (chat.js)
     ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, copyLogText, exportProject, cleanStages, deleteProject, cancelRun, armWake,
     isRunning: (n) => !!(running && (!n || running.name === n)),
