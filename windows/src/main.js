@@ -15,7 +15,7 @@ const { extractZip } = require('./unzip');
 const { pasangAset } = require('./asetpasang');
 
 const APP_ID = 'com.claudex.app';
-const EXT_VERSION = '1.37';
+const EXT_VERSION = '1.38';
 app.setAppUserModelId(APP_ID);
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
