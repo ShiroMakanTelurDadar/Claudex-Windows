@@ -213,6 +213,10 @@ body:has(#modal, #auth, .rmodal, .rdrawer.open, .hdrawer.open, .rbackdrop.show, 
 .avshape { font-weight: 600; }
 .avfile { font-size: 10.5px; font-weight: 600; color: var(--muted); }
 .avnone { font-size: 11px; color: var(--muted); font-style: italic; }
+.avslot { display: flex; flex-direction: column; gap: 4px; }
+.avslothead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.avslothead > .avtxt { min-width: 0; }
+.avslothead.ok .avrole { color: #6ee7b7; }
 .avfiles { display: flex; flex-direction: column; gap: 4px; }
 .avchip { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 8px; border-radius: 3px; border: 1px solid var(--line); background: rgba(var(--sky-rgb), .1); font-size: 11.5px; }
 .avcn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
