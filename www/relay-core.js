@@ -1580,7 +1580,40 @@
     };
   }
 
+  // ---------- Lama unggah per MB ----------
+  // rows = baris log satu sesi kirim. Lama = jumlah semua tahap unggah (pasang, sebelum dan sesudah kirim). Gagal / macet = bukan sampel.
+  const UPLOAD_SAMPLES_MAX = 100;
+  function uploadSample(rows) {
+    const files = rows.filter((r) => r.ev === 'lampiran').pop();
+    const mb = files ? (files.files || []).reduce((n, f) => n + (Number(f.mb) || 0), 0) : 0;
+    const ends = rows.filter((r) => r.ev === 'unggah-selesai' && r.hasil !== 'sesi selesai');
+    if (!mb || !ends.length || !rows.some((r) => r.ev === 'terkirim') || ends.some((r) => !/^(terpasang|selesai)$/.test(r.hasil))) return null;
+    return { mb: Math.round(mb * 10) / 10, detik: ends.reduce((n, r) => n + (r.detik || 0), 0) };
+  }
+  function uploadRate(samples) {
+    const list = samples || [];
+    const mb = list.reduce((n, x) => n + x.mb, 0);
+    return mb ? { perMb: list.reduce((n, x) => n + x.detik, 0) / mb, n: list.length } : null;
+  }
+  // Keadaan unggahan terakhir di log: { mb, jalan, detik }
+  function uploadNow(rows, now) {
+    let i = rows.length - 1;
+    while (i >= 0 && rows[i].ev !== 'lampiran') i--;
+    if (i < 0) return null;
+    const after = rows.slice(i);
+    const mb = (after[0].files || []).reduce((n, f) => n + (Number(f.mb) || 0), 0);
+    let detik = 0, open = 0;
+    for (const r of after) {
+      if (r.ev === 'unggah-mulai') open = r.t;
+      else if (r.ev === 'unggah-selesai' && r.hasil !== 'sesi selesai') { detik += r.detik || 0; open = 0; }
+    }
+    const over = after.some((r) => r.ev === 'result');
+    if (open && !over) detik += Math.max(0, Math.round((now - open) / 1000));
+    return { mb, detik, jalan: !over && (!!open || !after.some((r) => r.ev === 'terkirim')) };
+  }
+
   const api = {
+    uploadSample, uploadRate, uploadNow, UPLOAD_SAMPLES_MAX,
     ILLUS_RE, ILLUS_MIN_VIDEO, isIllusStep, illusVideos, illusText, LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, modelSlots, slotFileName, roleText, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
