@@ -474,12 +474,29 @@
   ].join('\n');
   const SHIRO_SESSION_MS = 20 * 60 * 1000;   // batas satu chat Claudex vid; sisa pekerjaan diambil dari chat yang sama lalu dilanjutkan di chat baru
 
-  // Jenis file keluaran skill menurut namanya: checkpoint | lanjut | aset | final | ''
+  // ---------- Persetujuan ilustrasi (skill shirovideo v2.36) ----------
+  // Tahap yang memuat `kode-illus` tidak boleh lanjut sebelum pemilik melihat contoh video + gambar dan menyetujuinya.
+  const ILLUS_RE = /^ILUSTRASI_[A-Za-z0-9._-]+\.(mp4|png|jpe?g|webp)$/i;
+  const ILLUS_MIN_VIDEO = 1;
+  const isIllusStep = (step) => !!(step && !step.revision && (step.skillIds || []).includes('kode-illus'));
+  const illusVideos = (names) => (names || []).filter((n) => /\.mp4$/i.test(n)).length;
+  // rev = { note, files:[nama gambar], n } bila pemilik meminta revisi
+  function illusText(rev) {
+    const base = 'CONTOH ILUSTRASI (wajib, mengalahkan larangan render): setelah `kode-illus`, jalankan `node <skill>/scripts/render_illus.mjs <proyek> --out /mnt/user-data/outputs`, lalu present_files SEMUA file ILUSTRASI_* (maksimal 3 video MP4, minimal 1, dan 1 gambar PNG, satu per satu, jangan di-zip) di chat ini juga, sebelum `SESI SELESAI`. Pemilik harus menyetujuinya sebelum tahap berikutnya.';
+    if (!rev) return base;
+    return base + '\nREVISI ILUSTRASI ke-' + rev.n + ': pemilik belum setuju dengan contoh sebelumnya. Kerjakan ulang ilustrasinya (src/pixScenes.ts, src/pixprops.ts) walaupun `kode-illus` sudah [x], render ulang, tampilkan lagi hasilnya, dan kemas ulang zip tahap.'
+      + (rev.note ? '\nPermintaan pemilik: ' + rev.note : '')
+      + (rev.files && rev.files.length ? '\nGambar revisi terlampir (buka dan ikuti): ' + rev.files.join(', ') : '')
+      + (!rev.note && !(rev.files && rev.files.length) ? '\nTidak ada catatan: buat versi yang jelas berbeda dan lebih bagus.' : '');
+  }
+
+  // Jenis file keluaran skill menurut namanya: checkpoint | lanjut | aset | ilus | extra | final | ''
   function classifyOutput(name) {
     const n = String(name || '').split('/').pop();
     if (/^CHECKPOINT_.+\.zip$/i.test(n)) return 'checkpoint';
     if (/^LANJUT_DI_AKUN_LAIN_.+\.txt$/i.test(n)) return 'lanjut';
     if (/^KEBUTUHAN_ASET_.+\.txt$/i.test(n)) return 'aset';
+    if (ILLUS_RE.test(n)) return 'ilus';
     if (/^(fishaudio_(gabung|terpisah)_.+\.(txt|zip)|naskah_.+\.txt)$/i.test(n)) return 'extra';
     if (/\.zip$/i.test(n)) return 'final';
     return '';
@@ -487,11 +504,12 @@
 
   // Dari daftar unduhan satu sesi ([{path,name,size,zip}]): satu file terbaik per jenis. Zip harus berawalan PK, txt tidak boleh.
   function pickOutputs(downloads) {
-    const out = { checkpoint: null, lanjut: null, aset: null, final: null, extras: [] };
+    const out = { checkpoint: null, lanjut: null, aset: null, final: null, extras: [], illus: [] };
     for (const d of Array.isArray(downloads) ? downloads : []) {
       if (!d || !(d.size > 20)) continue;
       const k = classifyOutput(d.name);
       if (!k) continue;
+      if (k === 'ilus') { if (!d.zip) out.illus.push(d); continue; }
       if (k === 'extra') { if (!!d.zip === /\.zip$/i.test(d.name)) out.extras.push(d); continue; }
       if ((k === 'checkpoint' || k === 'final') !== !!d.zip) continue;
       out[k] = d;   // yang muncul belakangan menang
@@ -1520,7 +1538,7 @@
   }
 
   const api = {
-    LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
+    ILLUS_RE, ILLUS_MIN_VIDEO, isIllusStep, illusVideos, illusText, LATAR_RE, latarText, renumber, shiroAddDirector, SHIRO_DIRECTOR_TITLE, addGateStep, installStep, zipEntries, zipRead, parseAssetNeeds, readAssetInfo, assetStep, assetGroup,
     normIdent, acctKeys, findDupAccount, dedupeAccounts,
     TYPES, typeInfo, needsPremium, isBaseType, canRevise, revisionStep, REVISION_MAX, FREE_LIMITS, limitsFor, attachRe, attachLimit, isAttach, DOC_FORM_DEFAULT, normDocForm, parseMargin, buildDocBrief,
     skillNameFromFile, skillVersionFromFile, skillVersionFromBytes, skillMetaFromBytes, parseSkillFrontmatter, cmpVersion, skillDecide, skillVerdict, SHIRO_MAX_ATTACH, SHIRO_MAX_SESSIONS, SHIRO_RESUME_MSG, classifyOutput, pickOutputs, parseHandoff, shiroPlan, shiroUpgrade, shiroSplitBuild, shiroAddScan, SHIRO_SCAN_TITLE, SHIRO_GROUPS, SHIRO_BUILD_TITLE, SHIRO_IDLE_MAX, SHIRO_SESSION_MS, shiroStartPrompt, shiroResumePrompt, shiroProgressText, shiroHint,
