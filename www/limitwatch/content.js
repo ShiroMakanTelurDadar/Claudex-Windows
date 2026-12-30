@@ -273,15 +273,21 @@
     }
   }
   // claude.ai menyimpan draf: lampiran dari percobaan yang gagal muncul lagi di chat baru dan menumpuk. Buang dulu sebelum memasang.
+  // Tombol hapus pada kartu lampiran di kotak kolom chat (satu tombol = satu kartu)
+  function draftButtons() {
+    let box = composer();
+    for (let up = 0; box && up < 6; up++) {
+      box = box.parentElement;
+      if (!box || box === document.body || box.tagName === 'MAIN') break;
+      const b = [...box.querySelectorAll('button')].filter((x) => /^(remove|hapus)\b/i.test(x.getAttribute('aria-label') || ''));
+      if (b.length) return b;
+    }
+    return [];
+  }
   async function clearDraftFiles() {
     let n = 0;
     for (let i = 0; i < 25; i++) {
-      let box = composer(), b = null;
-      for (let up = 0; box && up < 6 && !b; up++) {
-        box = box.parentElement;
-        if (!box || box === document.body || box.tagName === 'MAIN') break;
-        b = [...box.querySelectorAll('button')].find((x) => /^(remove|hapus)\b/i.test(x.getAttribute('aria-label') || ''));
-      }
+      const b = draftButtons()[0];
       if (!b) break;
       click(b); n++;
       await sleep(250);
@@ -771,8 +777,17 @@
   async function attachUploads(list, kind = 'getUpload') {
     const files = await readUploadFiles(list, kind);
     if (typeof files === 'string') return files;
-    if (await waitFor(composer, 60000, 300)) { await sleep(800); await clearDraftFiles(); }   // beri waktu draf lama dipulihkan
-    return attachFiles(files);
+    if (await waitFor(composer, 60000, 300)) await clearDraftFiles();   // draf yang terlambat muncul ditangkap hitungan kartu di bawah
+    // Jumlah kartu tidak boleh melebihi jumlah file. Dobel: buang semua, pasang ulang sekali. Gagal: jangan tinggalkan draf.
+    for (let tr = 0; tr < 2; tr++) {
+      const err = await attachFiles(files);
+      const cards = draftButtons().length;
+      if (!err && cards <= files.length) return '';
+      if (!err) logUp('lampiran-dobel', { kartu: cards, file: files.length });
+      await clearDraftFiles();
+      if (err) return err;
+    }
+    return 'upload-duplicate';
   }
   // Pasang objek File ke chat (bergelombang). Dipakai attachUploads dan cadangan "teks panjang jadi lampiran" di typeAndSend.
   async function attachFiles(files) {
@@ -1713,6 +1728,7 @@
         }
         const err = upErr ? 'attach-' + upErr : await typeAndSend(help.baitCmd || '', Array.isArray(help.uploads) && help.uploads.length > 0);
         if (!upErr) lap('kirim');
+        if (err) await clearDraftFiles();   // pesan tidak terkirim: lampiran jangan tertinggal di draf
         let gotZip = false;
         if (err) res = limitText() ? { outcome: 'limit', text: limitText() } : { outcome: 'fail', text: `why:${err} ${where()}` };
         else {
