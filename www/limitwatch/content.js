@@ -860,9 +860,10 @@
     }
     note('json=' + raw.length);
     const SHIRO_TXT = /(LANJUT_DI_AKUN_LAIN_|KEBUTUHAN_ASET_)[^/]*\.txt$/i;
+    const SHIRO_MEDIA = /\/ILUSTRASI_[^/]*\.(mp4|png|jpe?g|webp)$/i;   // contoh ilustrasi untuk disetujui pemilik
     const addPath = (p) => {
       p = String(p).replace(/\\\//g, '/').replace(/[\\"'\s,;)]+$/, '');
-      const okp = shiro ? (/^\/mnt\/user-data\/outputs\//.test(p) && (/\.zip$/i.test(p) || SHIRO_TXT.test(p))) : /\.zip$/i.test(p);   // shiro: hanya folder outputs (bukan uploads: lampiran kita sendiri)
+      const okp = shiro ? (/^\/mnt\/user-data\/outputs\//.test(p) && (/\.zip$/i.test(p) || SHIRO_TXT.test(p) || SHIRO_MEDIA.test(p))) : /\.zip$/i.test(p);   // shiro: hanya folder outputs (bukan uploads: lampiran kita sendiri)
       if (okp && !paths.includes(p)) paths.push(p);
     };
     for (const mm of raw.matchAll(/\/mnt\/user-data\/outputs\/[^"\\\s,;)]+/g)) addPath(mm[0]);
@@ -947,6 +948,18 @@
             for (const u of [`/api/organizations/${org}/conversations/${conv}/wiggle/download-file?path=${e}`, `/api/organizations/${org}/chat_conversations/${conv}/wiggle/download-file?path=${e}`]) {
               try { if (await fetchSendShiro(u, nm, c === 'ck' || c === 'fin')) { okc = true; got++; break; } } catch (e3) { note(nm + ':err ' + errMsg(e3)); }
             }
+          }
+        }
+      }
+      // Contoh ilustrasi: SEMUA file diambil (bukan hanya satu yang terbaru per jenis)
+      const doneMedia = new Set();
+      for (const p of paths.filter((x) => SHIRO_MEDIA.test(x))) {
+        const e = encodeURIComponent(p);
+        const nm = p.split('/').pop();
+        for (const org of orgs) {
+          if (doneMedia.has(nm)) break;
+          for (const u of [`/api/organizations/${org}/conversations/${conv}/wiggle/download-file?path=${e}`, `/api/organizations/${org}/chat_conversations/${conv}/wiggle/download-file?path=${e}`]) {
+            try { if (await fetchSendShiro(u, nm, false)) { doneMedia.add(nm); got++; break; } } catch (e3) { note(nm + ':err ' + errMsg(e3)); }
           }
         }
       }
