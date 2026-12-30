@@ -1146,7 +1146,7 @@
         job.tryWhy = job.tryWhy || {};
         job.tryWhy[tag] = 'contoh video ILUSTRASI_*.mp4 belum ditampilkan (minimal 1)';
         await logEv(name, 'ilus-kurang', { tag, video: RC.illusVideos(job.illus && job.illus.files), try: job.tries[tag] });
-        if (job.tries[tag] >= MAX_TRIES) return fail(job, `Tahap ${tag}: contoh ilustrasi tidak terkirim ${MAX_TRIES}x. Pastikan akun memakai skill shirovideo v2.36 atau lebih baru.`);
+        if (job.tries[tag] >= MAX_TRIES) return fail(job, `Tahap ${tag}: contoh ilustrasi tidak terkirim ${MAX_TRIES}x. Pastikan akun memakai skill shirovideo v2.37 atau lebih baru.`);
         await keepAsCheckpoint(job, cur.step);
         countDone(job, a);
         return 'next';
@@ -1536,7 +1536,7 @@
       // Model menyusul setelah proyek jadi: kode harus disesuaikan ke rangka model itu, bukan sekadar disalin
       const latar = group.filter((x) => RC.LATAR_RE.test(x));
       if (latar.length) step.instructions += RC.latarText(latar, o.note);
-      if (group.some((x) => /\.(glb|vrm)$/i.test(x) && !RC.LATAR_RE.test(x))) step.instructions += '\nADA MODEL BARU. Ini mengalahkan "jangan mengubah hal lain": pasang ke public/model/ sesuai slotnya, jalankan `python3 scripts/scan_model.py <proyek>`, `facing.py`, `theme.py` (folder skill shirovideo), baca plan/scan/*.md, lalu sesuaikan pose, kamera, dan ekspresi yang tidak cocok dengan rangka model itu. Baris CHECK / PERINGATAN: perbaiki dengan --set atau katakan terus terang, jangan menebak. File .glb / .vrm terlampir bisa versi rangka saja (tanpa geometri): itu normal. Tulis aset_peta.json.';
+      if (group.some((x) => /\.(glb|vrm)$/i.test(x) && !RC.LATAR_RE.test(x))) step.instructions += '\nADA MODEL BARU. Ini mengalahkan "jangan mengubah hal lain": pasang ke public/model/ sesuai slotnya, jalankan `python3 scripts/scan_model.py <proyek>`, `facing.py`, `theme.py` (folder skill shirovideo), baca plan/scan/*.md, lalu sesuaikan framing setengah badan dan ekspresi yang tidak cocok dengan rangka model itu. Baris CHECK / PERINGATAN: perbaiki dengan --set atau katakan terus terang, jangan menebak. File .glb / .vrm terlampir bisa versi rangka saja (tanpa geometri): itu normal. Tulis aset_peta.json.';
       if (step.assetPaths.some((p) => p.indexOf('/kirim/') >= 0)) step.instructions += '\nModel besar dilampirkan sebagai versi ringan (tekstur dikecilkan) atau *.info.txt (hanya daftar nama). Aplikasi menimpanya dengan file asli saat ekstrak; jangan masukkan ke zip.';
       step.instructions += '\nZip hasil harus di bawah 25 MB: kalau aset terlalu besar untuk dimasukkan, jangan dimasukkan ke zip; cukup dipakai untuk sinkronisasi dan dicatat di KEBUTUHAN_ASET.';
       job.plan.steps.push(step);
