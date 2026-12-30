@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "limitwatch",
-  "version": "1.37",
+  "version": "1.38",
   "browser_specific_settings": {
     "gecko": {
       "id": "limitwatch@app.local"
