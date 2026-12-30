@@ -89,6 +89,10 @@
       case 'cancelled': return 'Dibatalkan.';
       case 'wait-assets': return 'Jeda: naskah dan narasi sudah jadi. Menunggu aset dari kamu.';
       case 'assets-skip': return 'Lanjut tanpa aset.';
+      case 'ilus-siap': return `Contoh ilustrasi siap (${o.video} video). Menunggu persetujuan kamu.`;
+      case 'ilus-kurang': return `Langkah ${o.tag}: contoh video belum ada, diminta ulang (percobaan ${o.try}).`;
+      case 'ilus-setuju': return 'Ilustrasi disetujui. Lanjut ke tahap berikutnya.';
+      case 'ilus-revisi': return `Revisi ilustrasi ${o.n} dikirim${o.gambar ? ` (${o.gambar} gambar)` : ''}.`;
       case 'done': return `Proyek selesai${o.total ? ` · total ${RC.fmtDur(o.total)} (kerja ${RC.fmtDur(o.work)}${o.wait >= 1000 ? ', tunggu limit ' + RC.fmtDur(o.wait) : ''})` : ''}.`;
       case 'failed': return 'Gagal: ' + (o.msg || '');
       case 'error': return 'Error: ' + (o.msg || '');
@@ -109,7 +113,7 @@
     const evs = [];
     for (const l of String(logTxt || '').split('\n')) { if (!l) continue; try { evs.push(JSON.parse(l)); } catch (_) {} }
     // Penanda perubahan: panjang log + status + jumlah balasan
-    const mark = `${curName}|${evs.length}|${job && job.status}|${job && job.seq}|${job && job.lastAccount}|${job && job.current}|${running() ? 1 : 0}|${job && job.type}|${job && job.plan ? job.plan.steps.length : 0}`;
+    const mark = `${curName}|${evs.length}|${job && job.status}|${job && job.seq}|${job && job.lastAccount}|${job && job.current}|${running() ? 1 : 0}|${job && job.type}|${job && job.plan ? job.plan.steps.length : 0}|${(job && job.illus && job.illus.n) || 0}`;
     if (mark === timeline) return null;
     pendingMark = mark;   // baru dianggap tampil setelah berhasil digambar (kalau galat, dicoba lagi di detik berikutnya)
 
@@ -150,6 +154,10 @@
       const lastT = evs.length ? evs[evs.length - 1].t : Date.now();
       kids.push(el('div', { class: 'cpmsg sys fin', text: `${hhmm(lastT)}  ✓ Proyek selesai.` }));
     }
+    // Contoh ilustrasi menunggu persetujuan: video + gambar, tombol Setujui / Revisi
+    if (job && job.status === 'waiting_review' && !running() && window.IllusReview) {
+      try { kids.push(await window.IllusReview.node({ name: curName, job })); } catch (e) { kids.push(el('div', { class: 'cpmsg sys warn', text: 'Contoh ilustrasi tidak bisa dibuka: ' + ((e && e.message) || e) })); }
+    }
     // Form Asset Video (daftar aset dari zip), hanya saat assetMode(). Dikirim lewat tombol ➤, bukan ▶.
     if (assetMode() && window.AssetForm) {
       try {
@@ -161,7 +169,7 @@
         }
       } catch (_) { /* tanpa form kalau zip tidak terbaca */ }
     }
-    if (job && job.type === 'shiro' && job.plan && !running() && !assetMode() && job.status !== 'done' && job.status !== 'cancelled' && window.AssetForm) {
+    if (job && job.type === 'shiro' && job.plan && !running() && !assetMode() && job.status !== 'done' && job.status !== 'cancelled' && job.status !== 'waiting_review' && window.AssetForm) {
       kids.push(window.AssetForm.latarButton(curName, () => inputEl.value.trim()));
     }
     if (running() && !finished) {
