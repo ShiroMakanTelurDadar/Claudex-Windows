@@ -279,3 +279,21 @@ body:has(#modal, #auth, .rmodal, .rdrawer.open, .hdrawer.open, .rbackdrop.show, 
 .upbar > i { display: block; height: 100%; background: #e8834a; }
 .upbar > i.indet { width: 35%; animation: upslide 1.2s ease-in-out infinite; }
 @keyframes upslide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+
+/* Persetujuan ilustrasi (illusreview.js) */
+.ilv { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 4px; border: 2px solid rgba(var(--sky-rgb), .75); background: rgba(var(--ink-rgb), .35); font-size: 13px; }
+.ilvh { font-size: 17px; font-weight: 800; letter-spacing: .08em; }
+.ilvgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.ilvitem { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ilvitem video, .ilvitem img { display: block; width: 100%; aspect-ratio: 9 / 16; object-fit: contain; border-radius: 4px; background: #000; }
+.ilvitem img { cursor: zoom-in; }
+.ilvcap { font-size: 11px; font-weight: 700; color: var(--muted); }
+.ilvbtns { display: flex; flex-wrap: wrap; gap: 6px; }
+.ilvrev { display: flex; flex-direction: column; gap: 6px; }
+.ilvrev[hidden] { display: none; }
+.ilvrev textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.ilvthumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.ilvthumb { display: flex; align-items: center; gap: 4px; font-size: 11px; }
+.ilvthumb img { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; }
+.ilvzoom img { max-width: 92vw; max-height: 85vh; image-rendering: pixelated; }
+.ilvbtns[hidden] { display: none; }
