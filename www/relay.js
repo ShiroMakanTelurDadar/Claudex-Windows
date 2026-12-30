@@ -1458,6 +1458,7 @@
           rest = rest.filter((p) => !shots.includes(p));
         }
       }
+      batches.forEach((b) => { b.instructions += RC.roleText(o.roles, b.assetPaths); });
       const step = Object.assign(RC.installStep(rest.map((p) => p.split('/').pop()), o.missing, o.note, o.roles), { assetPaths: rest });
       const latar = rest.filter((p) => RC.LATAR_RE.test(p)).map((p) => p.split('/').pop());
       if (latar.length) step.instructions += RC.latarText(latar);
