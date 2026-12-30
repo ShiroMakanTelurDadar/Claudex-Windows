@@ -24,7 +24,7 @@
 
   const STATUS_LABEL = {
     queued: 'Antre', running: 'Berjalan', waiting_limit: 'Menunggu limit', waiting_login: 'Perlu login',
-    waiting_cond: 'Menunggu Wi-Fi/charging', waiting_manual: 'Perlu bantuan manual', waiting_assets: 'Menunggu aset',
+    waiting_cond: 'Menunggu Wi-Fi/charging', waiting_manual: 'Perlu bantuan manual', waiting_assets: 'Menunggu aset', waiting_review: 'Menunggu persetujuan ilustrasi',
     done: 'Selesai', failed: 'Gagal', cancelled: 'Dibatalkan',
   };
 
@@ -489,7 +489,9 @@
 
   async function attachmentsFor(job, cur) {
     const raw = await rawAttachmentsFor(job, cur);
-    return rigUploads(job, raw.concat(await scanModels(job, cur, raw)));
+    const rev = cur.kind === 'step' && job.illus && job.illus.step === cur.step.id ? job.illus.rev : null;
+    const shots = rev ? (rev.files || []).map((f) => jp(job.name, 'Aset/revisi/' + f)) : [];
+    return (await rigUploads(job, raw.concat(await scanModels(job, cur, raw)))).concat(shots);
   }
   // Tahap Scan model harus menerima modelnya: zip tahap tidak membawa model, jadi tanpa ini rig.json tidak pernah
   // dibuat dan karakter diam berpose T. Yang terkirim versi rangka (lewat rigUploads), jadi kecil.
@@ -567,6 +569,17 @@
       try { await g().projMove({ from: d.path, to: jp(job.name, 'Out/extra/' + nm) }); keep.add(d); job.extras = Array.from(new Set((job.extras || []).concat(nm))); }
       catch (e) { await logEv(job.name, 'extra-err', { nm, msg: String((e && e.message) || e).slice(0, 100) }); }
     }
+    // Contoh ilustrasi (MP4 + PNG): disimpan di Out/ilustrasi/ untuk ditampilkan di kolom chat
+    if (RC.isIllusStep(step)) {
+      const got = new Set((job.illus && job.illus.step === step.id && job.illus.files) || []);
+      for (const d of out.illus) {
+        const nm = String(d.name).split('/').pop().replace(/[^A-Za-z0-9._-]/g, '_');
+        try { await g().projMove({ from: d.path, to: jp(job.name, 'Out/ilustrasi/' + nm) }); keep.add(d); got.add(nm); }
+        catch (e) { await logEv(job.name, 'extra-err', { nm, msg: String((e && e.message) || e).slice(0, 100) }); }
+      }
+      const same = job.illus && job.illus.step === step.id ? job.illus : {};
+      job.illus = { step: step.id, files: Array.from(got).sort(), n: same.n || 0, rev: same.rev || null };
+    }
     for (const d of dl) if (d !== fin && !keep.has(d)) await fs.del(d.path).catch(() => {});
     if (fin) job.lastZipSize = fin.size || 0;
     // Skill sudah menuntaskan tahap ini tetapi chat tidak menampilkan stage_NN.zip (hanya checkpoint + file hasil): checkpoint = zip tahap.
@@ -581,7 +594,8 @@
         }
       } catch (e) { await logEv(job.name, 'zip-err', { msg: String((e && e.message) || e) }); }
     }
-    return { final: !!fin || promoted, progressed };
+    const noIllus = !!(ho && ho.ok && ho.rows.length && !ho.rows.some((x) => /\]\s+kode-illus\b/.test(x)));
+    return { final: !!fin || promoted, progressed, noIllus };
   }
   // Tahap aplikasi dianggap tuntas bila: tahap jeda punya KEBUTUHAN_ASET, atau semua id skill tahap ini [x]/[-] di tabel LANJUT_DI_AKUN_LAIN.
   function stageSkillsDone(step, out, ho) {
@@ -609,7 +623,9 @@
     const scan = String(step.title || '').startsWith(RC.SHIRO_SCAN_TITLE);   // tahap ini dilampiri model
     const latar = job.type === 'shiro' && (job.assets || []).some((p) => /\.glb$/i.test(p) && RC.LATAR_RE.test(p));
     return (job.assetSplit && !scan ? RC.MODEL_SKIP_NOTE + '\n\n' : '') + (latar ? RC.LATAR_PAKAI_NOTE + '\n\n' : '') + RC.buildStepPrompt({
-      plan: job.plan, step, index, inFiles, type: job.type, saver: !limitsOf(job),
+      plan: job.plan, index, inFiles, type: job.type, saver: !limitsOf(job),
+      // tahap ilustrasi: tambahkan kewajiban mengirim contoh video + gambar (dan permintaan revisi pemilik)
+      step: job.type === 'shiro' && RC.isIllusStep(step) ? Object.assign({}, step, { instructions: step.instructions + '\n' + RC.illusText(job.illus && job.illus.step === step.id ? job.illus.rev : null) }) : step,
       // percobaan ke-2 dan ke-3 sebuah tahap: sertakan petunjuk cari penyebab (tahap yang belum pernah gagal: kosong)
       hint: [hintFor(job), RC.retryHint((job.tries && job.tries[step.id]) || 0, MAX_TRIES, job.tryWhy && job.tryWhy[step.id])].filter(Boolean).join('\n'),
       prevZip: ckptOf(job, step) ? CKPT : index > 0 ? job.plan.steps[index - 1].zip : '', progress, brief,
@@ -687,6 +703,7 @@
     { const j0 = await loadJob(name); if (j0 && !j0.plan && j0.type === 'doc' && j0.form && j0.form.mode === 'format' && !(await inZips(name, 'doc')).length) { toast('Lampirkan file .docx yang mau disesuaikan formatnya lewat Input file dulu.', 6000); return; } }
     { const j0 = await loadJob(name); if (j0 && !j0.plan) { const b0 = await fs.read(jp(name, 'In/brief.md')); if (!b0 || b0.trim().length < 20) { toast('Tulis brief proyek di kolom chat dulu (minimal 20 karakter).', 6000); return; } } }
     if (typeof checking !== 'undefined' && (checking || (typeof resumeBusy !== 'undefined' && resumeBusy))) { toast('Tunggu pengecekan akun selesai dulu.'); return; }
+    { const j0 = await loadJob(name); if (j0 && j0.status === 'waiting_review' && reviewStep(j0)) { toast('Lihat contoh ilustrasi di kolom chat, lalu ketuk Setujui atau Revisi.', 6000); return; } }
     { const j0 = await loadJob(name); if (j0 && j0.status === 'waiting_assets' && gateWaiting(j0)) { toast('Isi form Input Model lalu ketuk ➤, atau ketuk "Lanjut tanpa aset".', 6000); return; } }
     const run = { name, cancel: false };
     running = run;
@@ -804,6 +821,11 @@
           const pr = await purgeProjectChats(run, name);
           if (pr.del || pr.left) toast(`Chat proyek dihapus: ${pr.del}${pr.left ? `, gagal dihapus: ${pr.left} (hapus manual di claude.ai)` : ''}.`, 7000);
         } catch (_) { /* abaikan */ }
+        return;
+      }
+      if (cur.kind === 'step' && (job.steps[cur.step.id] || {}).status === 'review') {
+        job.status = 'waiting_review'; job.error = ''; await saveJob(job);
+        await notifyNow(`Proyek "${name}" menunggu persetujuan`, 'Contoh ilustrasi sudah jadi. Lihat di kolom chat, lalu Setujui atau Revisi.', name);
         return;
       }
       const cond = await deviceOk();
@@ -1117,12 +1139,25 @@
         if (job.idle >= RC.SHIRO_IDLE_MAX) return fail(job, `${job.idle} chat berturut-turut tidak menyimpan tahap baru (${state}). ${String(res.cards || '').slice(0, 160)}`);
         return 'next';
       }
+      // Tahap ilustrasi tanpa cukup video: jangan lanjut. Chat berikutnya melanjutkan dari zip tahap ini dan hanya merender.
+      if (needIllus(job, cur.step, r) && RC.illusVideos(job.illus && job.illus.files) < RC.ILLUS_MIN_VIDEO) {
+        job.tries = job.tries || {};
+        job.tries[tag] = (job.tries[tag] || 0) + 1;
+        job.tryWhy = job.tryWhy || {};
+        job.tryWhy[tag] = 'contoh video ILUSTRASI_*.mp4 belum ditampilkan (minimal 1)';
+        await logEv(name, 'ilus-kurang', { tag, video: RC.illusVideos(job.illus && job.illus.files), try: job.tries[tag] });
+        if (job.tries[tag] >= MAX_TRIES) return fail(job, `Tahap ${tag}: contoh ilustrasi tidak terkirim ${MAX_TRIES}x. Pastikan akun memakai skill shirovideo v2.36 atau lebih baru.`);
+        await keepAsCheckpoint(job, cur.step);
+        countDone(job, a);
+        return 'next';
+      }
       job.idle = 0; job.sessions = 0; job.ckpt = null;
       await fs.del(jp(name, 'Out/' + CKPT)).catch(() => {});
     }
-    try { if (!got) got = await takeZip(job, cur.step, res); } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
+    const illusStep = job.type === 'shiro' && RC.isIllusStep(cur.step);   // zip cadangan tidak boleh melompati pemeriksaan video ilustrasi
+    try { if (!got && !illusStep) got = await takeZip(job, cur.step, res); } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
     // Balasan selesai tapi zip belum terunduh: coba ambil lagi dari chat yang sama (tanpa kirim ulang prompt, jatah akun tidak terbuang)
-    if (!got && (state === 'done' || state === 'paused') && !res.nativeCollect && CHAT_RE.test(res.url || '')) {
+    if (!got && !illusStep && (state === 'done' || state === 'paused') && !res.nativeCollect && CHAT_RE.test(res.url || '')) {
       try {
         const r2 = await g().bait({ accountId: a.id, url: res.url, mode: 'collect', expect: cur.step.zip, timeoutMs: 120000 });
         await logEv(name, 'collect', { tag, state: r2.state, dl: (r2.downloads || []).length, cards: String(r2.cards || '').slice(0, 400) });
@@ -1131,13 +1166,14 @@
       } catch (e) { await logEv(name, 'zip-err', { msg: String((e && e.message) || e) }); }
     }
     if (got) {
-      st.status = 'done'; st.doneAt = Date.now(); st.accountId = a.id;
+      const review = needIllus(job, cur.step);
+      st.status = review ? 'review' : 'done'; st.doneAt = Date.now(); st.accountId = a.id;
       const note = RC.extractState(text);
       if (note) st.note = note;
       job.stageFails[cur.step.id] = [];
       countDone(job, a);
       await writeProgress(job);
-      await logEv(name, 'step-done', { tag, account: a.name, ms: st.ms || 0 });
+      await logEv(name, review ? 'ilus-siap' : 'step-done', { tag, account: a.name, ms: st.ms || 0, video: review ? RC.illusVideos(job.illus.files) : undefined });
       // Zip besar: hanya peringatan (jangan menghentikan proyek di tengah jalan)
       if ((job.lastZipSize || 0) > ZIP_WARN) {
         await logEv(name, 'zip-big', { tag, size: job.lastZipSize });
@@ -1168,6 +1204,69 @@
       if (job.tries[tag] >= MAX_TRIES) return fail(job, `Tahap ${tag}: zip tidak terunduh ${MAX_TRIES}x. ${job.error}`);
     }
     return 'next';
+  }
+
+  // Tahap ilustrasi wajib disetujui. Pengecualian: tabel skill tidak punya `kode-illus` (jalur A), jadi tidak ada yang bisa dirender.
+  function needIllus(job, step, res) {
+    if (job.type !== 'shiro' || !RC.isIllusStep(step)) return false;
+    if (job.illus && job.illus.step === step.id && job.illus.files.length) return true;
+    if (res && res.noIllus) job.noIllus = step.id;
+    return job.noIllus !== step.id;
+  }
+  // Zip tahap dijadikan checkpoint supaya chat berikutnya (render ulang / revisi) melanjutkan dari keadaan terbaru
+  async function keepAsCheckpoint(job, step) {
+    const u8 = await readBytes(jp(job.name, 'Out/' + step.zip));
+    if (!u8 || u8.length <= 20) return;
+    await writeBytes(jp(job.name, 'Out/' + CKPT), u8);
+    job.ckpt = { step: step.id, done: job.skillDone || 0, size: u8.length };
+  }
+
+  const reviewStep = (job) => (job && job.plan ? job.plan.steps.find((s) => ((job.steps || {})[s.id] || {}).status === 'review') : null) || null;
+
+  // Tombol Setujui: tahap ilustrasi selesai, proyek lanjut ke tahap berikutnya
+  async function approveIllus(name) {
+    if (running) { notice('Proyek sedang berjalan', 'Tunggu proyek lain selesai dulu.'); return false; }
+    const job = await loadJob(name);
+    const step = reviewStep(job);
+    if (!step) { notice('Tidak ada yang menunggu', 'Tidak ada ilustrasi yang menunggu persetujuan.'); return false; }
+    if (premiumLocked(job.type)) { notice('Paket belum aktif', 'Jenis proyek ini belum ada di paketmu. Aktifkan kodenya di Control > Premium dulu.'); return false; }
+    job.steps[step.id].status = 'done';
+    job.status = 'queued'; job.error = ''; job.stageFails = {}; job.tries = {}; job.tryWhy = {};
+    if (job.illus) job.illus.rev = null;
+    await saveJob(job);
+    await writeProgress(job);
+    await logEv(name, 'ilus-setuju', { tag: step.id });
+    await refreshJobs();
+    await runJob(name);
+    return true;
+  }
+
+  // Tombol Revisi: teks dan gambar boleh kosong. images = [{ext, data: Uint8Array}]
+  async function reviseIllus(name, text, images) {
+    if (running) { notice('Proyek sedang berjalan', 'Tunggu proyek lain selesai dulu.'); return false; }
+    const job = await loadJob(name);
+    const step = reviewStep(job);
+    if (!step) { notice('Tidak ada yang menunggu', 'Tidak ada ilustrasi yang menunggu persetujuan.'); return false; }
+    if (premiumLocked(job.type)) { notice('Paket belum aktif', 'Jenis proyek ini belum ada di paketmu. Aktifkan kodenya di Control > Premium dulu.'); return false; }
+    const n = ((job.illus && job.illus.n) || 0) + 1;
+    const files = [];
+    for (const [i, img] of (images || []).entries()) {
+      const f = `revisi${n}_${i + 1}.${img.ext}`;
+      await writeBytes(jp(name, 'Aset/revisi/' + f), img.data);
+      files.push(f);
+    }
+    await keepAsCheckpoint(job, step);
+    await fs.del(jp(name, 'Out/ilustrasi')).catch(() => {});
+    const note = String(text || '').trim().slice(0, RC.REVISION_MAX);
+    job.illus = { step: step.id, files: [], n, rev: { n, note, files } };
+    job.steps[step.id].status = 'pending';
+    job.status = 'queued'; job.error = ''; job.waitUntil = 0; job.stageFails = {}; job.tries = {}; job.tryWhy = {}; job.idle = 0; job.sessions = 0;
+    await saveJob(job);
+    await writeProgress(job);
+    await logEv(name, 'ilus-revisi', { tag: step.id, n, chars: note.length, gambar: files.length });
+    await refreshJobs();
+    await runJob(name);
+    return true;
   }
 
   async function fail(job, msg) {
@@ -1214,13 +1313,18 @@
     let ok = false;
     try {
       if (isShiroStep(job, cur.step)) {
-        ok = (await takeShiro(job, cur.step, res)).final;
+        const r = await takeShiro(job, cur.step, res);
+        ok = r.final;
+        if (ok && needIllus(job, cur.step, r) && RC.illusVideos(job.illus && job.illus.files) < RC.ILLUS_MIN_VIDEO) {
+          ok = false; toast('Contoh video ilustrasi di chat itu belum ada.', 8000);
+        }
         if (ok) job.ckpt = null; else await saveJob(job);
       } else ok = await takeZip(job, cur.step, res);
     } catch (_) {}
     if (ok) {
-      job.steps[cur.step.id] = { status: 'done', got: [], doneAt: Date.now(), accountId: acc.id, ms: (job.steps[cur.step.id] || {}).ms || 0 };
-      job.status = 'queued'; job.error = ''; job.manual = null; job.stageFails = {};
+      const review = needIllus(job, cur.step);
+      job.steps[cur.step.id] = { status: review ? 'review' : 'done', got: [], doneAt: Date.now(), accountId: acc.id, ms: (job.steps[cur.step.id] || {}).ms || 0 };
+      job.status = review ? 'waiting_review' : 'queued'; job.error = ''; job.manual = null; job.stageFails = {};
       await writeProgress(job); await saveJob(job); await logEv(name, 'step-done', { tag: cur.step.id, account: acc.name, via: 'manual' });
       toast('Zip diambil. Ketuk Lanjut untuk tahap berikutnya.', 6000);
     } else toast('Zip belum terunduh: ' + ((typeof baitWhy === 'function' && baitWhy(res.text)) || res.state || ''), 8000);
@@ -1514,7 +1618,7 @@
       try { files = (await fs.list(jp(d, 'Out'))).filter((f) => /\.zip$/i.test(f.path)); } catch (_) { continue; }
       if (!files.length) continue;
       const j = await loadJob(d);
-      if (j && (j.status === 'running' || j.status === 'queued' || j.status === 'waiting_limit' || j.status === 'waiting_cond' || j.status === 'waiting_assets')) continue;   // masih akan dilanjutkan: jangan diusik
+      if (j && (j.status === 'running' || j.status === 'queued' || j.status === 'waiting_limit' || j.status === 'waiting_cond' || j.status === 'waiting_assets' || j.status === 'waiting_review')) continue;   // masih akan dilanjutkan: jangan diusik
       const last = j && j.plan && j.plan.steps.length ? j.plan.steps[j.plan.steps.length - 1].zip : '';
       out.push({ name: d, files, final: files.find((f) => f.path === last) || null, size: files.reduce((a, f) => a + (f.size || 0), 0) });
     }
@@ -1942,7 +2046,7 @@
   }
 
   window.Relay = {
-    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, addGateAssets, setLatar, collectManual, transferForm, settingsForm, testTransfer,
+    runJob, createProject, refreshJobs, dumpChat, markLimit, splitStage, addRevision, addAssetStep, addGateAssets, approveIllus, reviseIllus, setLatar, collectManual, transferForm, settingsForm, testTransfer,
     // dipakai halaman estafet (chat.js)
     ready, fs, loadJob, saveJob, modal, newProjectForm, dumpForm, showLog, copyLogText, exportProject, cleanStages, deleteProject, cancelRun, armWake,
     isRunning: (n) => !!(running && (!n || running.name === n)),
