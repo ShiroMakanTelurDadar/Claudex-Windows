@@ -381,13 +381,36 @@
     job.assets = job.assets || [];
     if (!job.assets.some((p) => p.split('/').pop().toLowerCase() === base)) job.assets.push(rel);
   }
+  // Latar di atas 10 MB: kirim salinan bertekstur kecil (geometri utuh). Asli sudah dicatat keepOriginal dan dipulihkan saat Ekstrak.
+  const LATAR_SLIM_BYTES = 10 * 1048576;
+  async function slimLatar(job, path) {
+    try {
+      const u8 = await readBytes(path);
+      if (!u8 || u8.length <= LATAR_SLIM_BYTES) return path;
+      const L = window.AsetLite;
+      const res = await L.lighten(u8, L.canvasEncode, 8 * 1048576).catch(() => L.lighten(u8, L.canvasEncode, Infinity));
+      if (res.data.length >= u8.length) return path;
+      const name = path.split('/').pop();
+      const out = jp(job.name, 'State/unggah/latar/' + name);
+      await writeBytes(out, res.data);
+      await logEv(job.name, 'latar-ringan', { file: name, dariMB: sizeMB(u8.length), jadiMB: sizeMB(res.data.length) });
+      return out;
+    } catch (e) {
+      await logEv(job.name, 'latar-ringan-gagal', { msg: String((e && e.message) || e).slice(0, 120) });
+      return path;
+    }
+  }
   async function rigUploads(job, paths) {
     const out = [];
     for (const path of paths) {
       const rel = path.slice(job.name.length + 1);
       try {
         // Latar di atas 10 MB tidak ikut zip hasil: file aslinya harus dipasang lagi saat Ekstrak
-        if (RIG_RE.test(path) && RC.LATAR_RE.test(path)) keepOriginal(job, rel);
+        if (RIG_RE.test(path) && RC.LATAR_RE.test(path)) {
+          keepOriginal(job, rel);
+          out.push(await slimLatar(job, path));
+          continue;
+        }
         if (RIG_RE.test(path) && !RC.LATAR_RE.test(path)) {
           const u8 = await readBytes(path);
           const rig = await rigCopy(job, path.split('/').pop(), u8);
@@ -1840,13 +1863,36 @@
     box.replaceChildren(el('div', { text: parts.join(' · ') }), bar);
   }
 
+  // Tes upload singkat ke server speed test Cloudflare (speedtest.net tidak menyediakan API web gratis)
+  const SPEED_URL = 'https://speed.cloudflare.com/__up';
+  const SPEED_BYTES = 500 * 1024;
+  async function testUpload(out) {
+    out.textContent = 'Mengetes upload...';
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 60000);
+    try {
+      const t0 = Date.now();
+      await fetch(SPEED_URL, { method: 'POST', mode: 'no-cors', cache: 'no-store', body: new Blob([new Uint8Array(SPEED_BYTES)]), signal: stop.signal });
+      const kbs = SPEED_BYTES / 1024 / Math.max(0.001, (Date.now() - t0) / 1000);
+      out.textContent = `Upload: ${Math.round(kbs)} KB/s (${(kbs * 8 / 1024).toFixed(2)} Mbps)`;
+    } catch (_) {
+      out.textContent = stop.signal.aborted ? 'Upload: lebih lambat dari 9 KB/s (waktu habis)' : 'Tes upload gagal (tidak ada koneksi?)';
+    } finally { clearTimeout(timer); }
+  }
+
   async function showLog(name) {
     const text = await buildLogText(name);
     const up = el('div', { class: 'rup' });
     await paintUpload(name, up);
+    const speed = el('div', { class: 'hint2' });
     const m = modal(
       el('b', { text: `Log: ${name}` }),
       up,
+      speed,
+      el('div', { class: 'rbtns' },
+        el('button', { type: 'button', class: 'btn-g rb', text: '⚡ Tes upload', onclick: () => testUpload(speed) }),
+        el('button', { type: 'button', class: 'btn-g rb', text: 'Speedtest.net', onclick: () => openClaude('https://www.speedtest.net/id') }),
+      ),
       el('pre', { class: 'rlog', text }),
       el('div', { class: 'rbtns' },
         el('button', { type: 'button', class: 'btn-g rb', text: '📋 Salin log', onclick: () => copyLogText(name) }),
